@@ -3846,7 +3846,7 @@ dependencies = [
 [[package]]
 name = "proton-drive-sdk"
 version = "0.5.1"
-source = "git+https://github.com/colsen665/proton-sdk-rs2?rev=19cc34de6b519d630b6f01750b93d47e3aa863a5#19cc34de6b519d630b6f01750b93d47e3aa863a5"
+source = "git+https://github.com/colsen665/proton-sdk-rs2?rev=488b96d09ff23bae409916b0777cf1ea92e3031f#488b96d09ff23bae409916b0777cf1ea92e3031f"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3908,7 +3908,7 @@ dependencies = [
 [[package]]
 name = "proton-sdk-rs2"
 version = "0.5.1"
-source = "git+https://github.com/colsen665/proton-sdk-rs2?rev=19cc34de6b519d630b6f01750b93d47e3aa863a5#19cc34de6b519d630b6f01750b93d47e3aa863a5"
+source = "git+https://github.com/colsen665/proton-sdk-rs2?rev=488b96d09ff23bae409916b0777cf1ea92e3031f#488b96d09ff23bae409916b0777cf1ea92e3031f"
 dependencies = [
  "aes-gcm",
  "anyhow",

@@ -24,7 +24,7 @@
 //! checks, so `rsync --delete` on the root cannot remove it and the journal
 //! never has a local change there to upload.
 
-use super::Engine;
+use super::{Engine, KeyUse};
 use crate::errors::{CoreError, Result};
 use crate::health::Connectivity;
 use crate::store::meta_set;
@@ -463,12 +463,19 @@ impl Engine {
         let (link, base) = match existing {
             Some(node) => (node.link_id, node.active_revision),
             None => {
-                let source = UploadSource::Bytes(body.clone());
-                match self
-                    .backend
-                    .upload_new(&folder, &name, source, meta.clone())
+                let (into, named) = (&folder, &name);
+                let created = self
+                    .keyed_write(&[(folder.clone(), KeyUse::Into)], |keys| {
+                        let (source, meta) = (UploadSource::Bytes(body.clone()), meta.clone());
+                        async move {
+                            self.backend
+                                .upload_new_with_keys(into, named, source, meta, &keys)
+                                .await
+                        }
+                    })
                     .await
-                {
+                    .map_err(|_| CoreError::AccessDenied)?;
+                match created {
                     Ok((link, _)) => return Ok(link),
                     Err(BackendError::AlreadyExists {
                         existing: Some(link),
@@ -487,21 +494,27 @@ impl Engine {
         };
         let base = base.ok_or_else(|| CoreError::Internal("the marker has no revision".into()))?;
         let upload = |base: RevisionId| {
-            let source = UploadSource::Bytes(body.clone());
-            let meta = meta.clone();
-            let link = link.clone();
+            let (body, meta, link) = (&body, &meta, &link);
             async move {
-                self.backend
-                    .upload_revision(&link, &base, source, meta)
-                    .await
+                self.keyed_write(&[(link.clone(), KeyUse::Itself)], |keys| {
+                    let (source, meta, base) =
+                        (UploadSource::Bytes(body.clone()), meta.clone(), &base);
+                    async move {
+                        self.backend
+                            .upload_revision_with_keys(link, base, source, meta, &keys)
+                            .await
+                    }
+                })
+                .await
+                .map_err(|_| CoreError::AccessDenied)
             }
         };
-        match upload(base).await {
+        match upload(base).await? {
             Ok(_) => Ok(link),
             Err(BackendError::RevisionConflict {
                 current: Some(current),
             }) => {
-                upload(current).await?;
+                upload(current).await??;
                 Ok(link)
             }
             Err(error) => Err(error.into()),
@@ -542,11 +555,16 @@ impl Engine {
                 _ => {}
             }
         }
-        match self
-            .backend
-            .create_folder(&root, MARKER_DIR, self.clock()())
+        let (into, mtime) = (&root, self.clock()());
+        let created = self
+            .keyed_write(&[(root.clone(), KeyUse::Into)], move |keys| async move {
+                self.backend
+                    .create_folder_with_keys(into, MARKER_DIR, mtime, &keys)
+                    .await
+            })
             .await
-        {
+            .map_err(|_| CoreError::AccessDenied)?;
+        match created {
             Ok(link) => Ok(link),
             Err(BackendError::AlreadyExists {
                 existing: Some(link),

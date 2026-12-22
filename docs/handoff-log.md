@@ -6,6 +6,117 @@ entry. At the end of a session, add its entry at the top of "Session entries" (A
 
 ## Session entries
 
+- **M7.0.5–M7.0.7c run (2026-12-15, Opus orchestrator; user: "V-11 + D134 gap", 8 MiB cap, digest over all key
+  material without the passphrase, plan and task commits, fix every review finding, an accept retries parked writes,
+  neutral wording, EACCES cleared on accept):** six agent tasks in two waves plus two fix rounds, cherry-picked onto
+  `m7-int` with their checkboxes and entries, then `master` fast-forwarded to `c6f55e2`. Fork `pdmount-0.5` at
+  `488b96d` (merges `420f613`, `41fd9a0`, `c48890d`, `488b96d`; 378 tests, 1 ignored), local only; PdMount still pins
+  `5cc72a7` and builds against `488b96d` only through an untracked override. Full CI passed every step three times:
+  on M7.0.6b (fork `41fd9a0`), on M7.0.7b and on M7.0.7c (fork `488b96d`). The cross-task review after M7.0.6 found five
+  gaps (unbounded error bodies, writes not bound to the key material, a re-refusal not warned, two docs); all fixed in
+  M7.0.7a–c. One cherry-pick conflict (the `sdk-patches.md` State line), resolved by hand. D145 and D146 proposed.
+  Nothing pushed.
+- **M7.0.7c (2026-12-15, Opus agent; user: an accept retries, neutral wording, the EACCES cleared):** a parked entry
+  keeps the link that refused it (`refused_by`, in memory, like the park); `signatures accept` retries those entries
+  only and clears their deferred EACCES (`queue retry` unchanged), and its reply counts them; an accept racing a park
+  is caught after it. The notification counts nodes newly found or no longer covered by their accept. `capture_logs`
+  holds a second tracing dispatcher, so a WARN another test reaches first is not left disabled (M7.0.7b's test failed
+  29 of 30 in a combined run, 0 of 20 after). Quick CI and x18 green. The second full CI (on M7.0.7b) passed every
+  step. Not covered: a node that verifies again without an accept leaves its parked writes until `queue retry`, a
+  change or the next mount.
+- **M7.0.7b (2026-12-15, Opus agent, effort high; review findings 1, 3, 4, 5):** `RemoteNode.key_material` (opaque;
+  the fork's digest in hex, zeros as `None`), kept in the tree and in the store (schema 7, `remote.key_material`, a
+  plain added column); the `Backend` trait's writes take `&KnownKeys` (`*_with_keys`, the plain forms default to none);
+  `BackendError::KeyMaterialChanged { node, fresh }` (EACCES). `Engine::keyed_write`: refused nodes are not written to;
+  on a change the tree takes the fresh node, the write is refused if the node now is, otherwise sent once more; a
+  refused write parks with EACCES at the next `close`/`fsync`. Digests go for every node the tree knows, not only
+  accepted ones (a quiet swap of a verified node is caught too). A node whose accept stops covering it is warned and
+  counted again. The fake: `fake unverified --rekey --quiet`; x18's quiet-swap step. Quick CI and `x18 g1 g3 r2 n1
+  queue` (fake, live) green. Open: whether `signatures accept` retries parked writes; the notification still says
+  "newly found".
+- **M7.0.7a (2026-12-15, Opus agent, effort high; review findings 1 and 2, user: fix all):** fork `95635fb` (P2: a
+  storage error or upload answer body read up to 64 KiB, then truncated) and `b255955` (P27: `NodeSecrets` carry the
+  key-material digest; `ProtonDriveClient::with_expected_key_material(ExpectedKeyMaterial)`; create folder, upload new
+  file or revision, move, copy and rename fail with `KeyMaterialChanged { node_uid }` before their write when a node's
+  secrets differ; a cache entry without the expected digest is decoded fresh). Trial merge `488b96d` on `41fd9a0`, 378
+  fork tests; PdMount quick CI green, no call-site change. Not covered: `ProtonPhotosClient` (Photos is read-only, D113)
+  and P21's small-file path by test (off, no flag source).
+- **M7.0.6b (2026-12-15, Opus agent, effort high):** the `key` token is SHA-256 over the part, its signer, the link and
+  the hex of the fork's `key_material_digest` (D146 proposed); `name` and `content` unchanged; an all-zero digest is
+  hashed as it is (fails closed; no PdMount path converts a cached link). The fake: a key generation per node,
+  `pdmount fake unverified --rekey`; x18 accepts a folder's key, rekeys it, sees it refused again and accepts anew
+  (live; x18 is live-only). Quick CI green through the override; D132's first known gap points to D146.
+- **M7.0.6a (2026-12-15, Opus agent, effort high):** fork `20b7ba7` on `0.5/feat/node-verification` (P27 amended):
+  `NodeBase::key_material_digest` (and on `DegradedNodeBase`), a `KeyMaterialDigest` printed and stored as hex, SHA-256
+  over a domain string, a kind byte and length-prefixed fields with presence markers: `NodeKey`,
+  `NodePassphraseSignature`, `SignatureEmail`, then a file's content key packet and signature or a folder's hash key
+  and `XAttr`. First built with `NodePassphrase` too; a move re-encrypts it, so the user had it left out (2026-12-15):
+  a key swap must change `NodeKey`, a passphrase changed alone does not decrypt. An anonymous node's move still changes
+  it (new signature and `SignatureEmail`). Merged into `pdmount-0.5` after M7.0.5: `420f613`, `41fd9a0`, 365 fork
+  tests; PdMount quick CI green through the override, no code change needed.
+- **M7.0.5 (2026-12-15, Opus agent; user: "V-11 + D134 gap", cap 8 MiB):** fork `dbad49d` on
+  `0.5/fix/block-verification` (P2 amended): `MAX_ENCRYPTED_BLOCK_SIZE` 8 MiB and `read_blob_body`, used by both block
+  download paths and both thumbnail downloads; a `Content-Length` above it fails before the body, a chunked body once it
+  crosses it; a `DataIntegrityException` of the fetch is no longer retried, the hash mismatch keeps its one refetch,
+  now decided where the hash is checked. Tests on a local HTTP server; 355 fork tests on the trial merge (no
+  conflicts); PdMount quick CI green through the override. D145 proposed. Branches built on P2 (P3, P29) not rebased.
+- **Fork pushed, pin moved (2026-12-06, Opus; user: "push the fork, move the pin, merge to master"):** tag `pin/5cc72a7`
+  (lightweight, as before); pushed `0.5/feat/node-verification`, `pdmount-0.5` and the tag, the scan passed. `Cargo.toml`
+  and `Cargo.lock` at `5cc72a7`; `cargo-about` is not installed here, the licence file names no fork commit and the crate
+  versions are unchanged, so it stays. Quick CI: test failed once on `notify.rs`'s capabilities test (known), which
+  passed 5 of 5 alone, then the test step passed. `master` fast-forwarded; PdMount not pushed.
+- **M7.0.4a and M7.0.4b (2026-12-05/06, Opus agents, effort high; user: "Fix U8 as suggested", D144 accepted):**
+  fork: one commit `8c9432e` on `0.5/feat/node-verification`, `--no-ff` merge `5cc72a7` into `pdmount-0.5` (conflict
+  with P4's amendment in `node/revision.rs`, resolved in the merge), 350 fork tests; branches built from `pdmount-0.5`
+  not rebased (as after the P13 and P16 amendments). A revision's extended attributes that do not decrypt also fail the
+  content author, as both official SDKs do (beyond the plan's wording, within D144). PdMount `0306e60`: `content` part,
+  digest over link and active revision, the fake marks per revision; full CI through `[patch.crates-io]` in an untracked
+  `.cargo/config.toml` (the `[patch."<git url>"]` form fails: cargo cannot patch a patch); test step green on its second
+  rerun (`mounted.rs` kernel-cache race, then `poller.rs` under load). Real account (user's consent): the first P27
+  run stopped at once, `My Files/pdmount-test` missing, the same with the old pin; the profile `default` is the test
+  account but My Files has 2 entries, no `pdmount-m1/` or `pdmount-test/`. The user had `pdmount-test/` created through
+  the running mount (`~/ProtonDrive`, the agent's daemon); the trash was not emptied (it may hold `pdmount-m1/`). The
+  second run: 170 nodes, none unverified, 81 requests, no 429.
+- **M7.0.3 (2026-12-05, Opus agent, effort high; user: "start M7.0.1", which was done, so M7.0.3):** the reference
+  checkout's `git fetch --tags` refused moved tags again: upstream rewrote every commit after `711322f1` (2025-07-07),
+  1033 commits, 186 tags, only `.eslintrc.js` files removed; old targets under `refs/pre-rewrite-tags/2026-12-05/`, tags
+  forced, checkout at `cs/v0.34.0` (contains `js/v0.25.0`). Read `js/v0.24.0..cs/v0.34.0` (31 commits); findings
+  U8–U20; U8 checked by the orchestrator against the fork (`node/revision.rs`, `05bece0`: a failed check is only logged).
+  `cs/` rows of AGENTS.md and DESIGN.md moved; shifted citations moved in `docs/sdk-patches.md` (P2, P20–P25, P27, P28)
+  and one code comment (`proton.rs`, `SharedApi`); M6.0.2's citations stay at its tag; dated records unchanged
+  (`docs/decisions.md` and `docs/sdk-evaluation-narrrl.md` each cite a shifted line). crates.io: no release of
+  `proton-sdk-rs2` or `proton-drive-sdk` after 0.5.1. The agent's quick CI failed at clippy on rustc 1.100.1
+  (`ExitCode` must_use in two `reset` tests); fixed in its own commit, quick CI then green. Not verified: whether C#'s
+  names as bytes change the OpenPGP literal type (U13), and U16's inference about V2 children.
+- **Branches merged, M7.0.3 planned (2026-12-05, Opus; user: "do 1-3, merge to master and remove the M7 work
+  tree"):** this session's `TODO.md` began from `master` and did not show M7.0.1 and M7.0.2, which were only on the M7
+  worktree's branch. The orchestration commits were rebased onto them (conflicts in `TODO.md` and this log, both sides
+  kept), `master` fast-forwarded, the M7 worktree and its branch removed. `git ls-remote` showed `cs/v0.34.0` and
+  `js/v0.25.0` after M7.0.1's `js/v0.24.0`: M7.0.3 planned with a Fields block (D143).
+- **D143 accepted (2026-12-05, user).**
+- **Orchestration profile (2026-12-05, Opus; user: `init-orchestration`):** `docs/orchestration.md` written: the
+  settings for multi-task runs, pointing to `docs/multi-task-runs.md` (D098 unchanged), and the task specification
+  T1–T9. The user chose a Fields block at the top of each task's plan section (Acceptance, Areas, Size, Decision,
+  Marks), the **user-run** mark for tasks the user runs or gates ("(user)" now only means requested by the user), a
+  decision entry (D143, proposed) and no commit yet. Prerequisites: P1 in part (M7.0.1 lacks T6 and T9, T4 in part),
+  P7 model only (no effort levels), the rest met. AGENTS.md: a document-map line and a rule. Not committed.
+- **M7.0.2 (2026-11-21/22, Opus; user: "do U2", then "push the fork"):** in the fork, on `0.5/fix/no-secret-logs`:
+  `c694f0d` replaces the derived `Debug` of `BlockDto`, `BlockUploadTarget`, `BlockUploadUrl`, `ThumbnailBlock` and
+  `BlockMapEntry` with one printing the token as `<n bytes>`, with a test; `block.rs` and `thumbnail.rs` keep their CRLF
+  line endings. Merged into `pdmount-0.5` as `05bece0` (345 tests, 1 ignored). PdMount's full `scripts/ci.sh` passed
+  against it through a local override (every step). A restart cleared the scratchpad with the fork worktrees (pruned;
+  the commits were in the fork's repository) and a mount of one of the user's profiles, remounted at the user's request
+  with the M7 worktree's release build. Fork branch, `pdmount-0.5` and `pin/05bece0` pushed (user; the scan passed); pin
+  moved, `Cargo.lock` two lines, licence file unchanged, quick CI on the pinned tree.
+- **M7.0.1 (2026-11-21, Opus; user: "Start M7.0.1", paused once to mount a profile for the user):** the reference
+  checkout's `git fetch --tags` refused four moved tags: upstream rewrote every commit after `d2ffde20` (2026-07-21) to
+  add `client/js/bun.lock`; trees otherwise equal, patch ids equal, 163 of 166 commits matched by date and subject (3
+  translation commits not cited). Old targets saved under `refs/pre-rewrite-tags/`, tags forced, checkout at
+  `js/v0.24.0`. The 28 commits of M6.0.2 are the same set in the new history. Read `cs/v0.33.0..js/v0.24.0` (14
+  commits) and the plan's leads; four leads were already in `cs/v0.33.0` (W7, F3, F10 and the new U6). Findings U1–U7 in
+  `docs/sdk-parity.md`; the fork read at `19cc34d` with `git show` (its working copy stays on `pdmount`). `cs/` rows in
+  AGENTS.md and DESIGN.md moved to `js/v0.24.0`; one citation shifted by two lines (`docs/sdk-patches.md`, P2). Earlier
+  in the session: old worktrees `M4`, `M5`, `M5_plus_planning`, `pre-M5`, `pre-m4` and their branches removed (user).
 - **v0.6.0 released (2026-11-20, Opus; user: "push"):** `master` `b295224..63b968d` pushed, the publishing scan
   clean after pattern exemptions for placeholder paths (`~/s`, `~/p`, `~/r`, `~/PdMount-m6`, the review's
   `~/Shared/Team/plan`); the tag was refused by the tag ruleset ("creations being restricted") until the user gave the

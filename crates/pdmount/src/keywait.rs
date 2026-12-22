@@ -20,8 +20,8 @@ use crate::credentials::{self, Credentials, KeyringState};
 use crate::daemon::{self, BackendChoice, Opened};
 use crate::session;
 use pdmount_backend::{
-    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventPage, FileMeta, LinkId, NameHash,
-    RemoteNode, Result, RevisionId, RevisionMeta, StorageInfo, UploadSource,
+    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventPage, FileMeta, KnownKeys, LinkId,
+    NameHash, RemoteNode, Result, RevisionId, RevisionMeta, StorageInfo, UploadSource,
 };
 use pdmount_core::ProfilePaths;
 use pdmount_core::device::DeviceIdentity;
@@ -127,46 +127,54 @@ impl Backend for Deferred {
             .await
     }
 
-    async fn upload_new(
+    async fn upload_new_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<(LinkId, RevisionId)> {
-        self.inner()?.upload_new(parent, name, source, meta).await
+        self.inner()?
+            .upload_new_with_keys(parent, name, source, meta, keys)
+            .await
     }
 
-    async fn upload_revision(
+    async fn upload_revision_with_keys(
         &self,
         file: &LinkId,
         base: &RevisionId,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<RevisionId> {
         self.inner()?
-            .upload_revision(file, base, source, meta)
+            .upload_revision_with_keys(file, base, source, meta, keys)
             .await
     }
 
-    async fn create_folder(
+    async fn create_folder_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         mtime: SystemTime,
+        keys: &KnownKeys,
     ) -> Result<LinkId> {
-        self.inner()?.create_folder(parent, name, mtime).await
+        self.inner()?
+            .create_folder_with_keys(parent, name, mtime, keys)
+            .await
     }
 
-    async fn rename(
+    async fn rename_with_keys(
         &self,
         node: &LinkId,
         new_parent: Option<&LinkId>,
         new_name: &str,
         expected: Option<&NameHash>,
+        keys: &KnownKeys,
     ) -> Result<()> {
         self.inner()?
-            .rename(node, new_parent, new_name, expected)
+            .rename_with_keys(node, new_parent, new_name, expected, keys)
             .await
     }
 

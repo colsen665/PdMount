@@ -14,9 +14,9 @@
 //! revocation shows before the core event does (M5.9).
 
 use crate::{
-    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventPage, FileMeta, LinkId, Listing,
-    NameHash, NodeKind, NodeLookup, RemoteNode, Result, RevisionId, RevisionMeta, StorageInfo,
-    UploadSource,
+    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventPage, FileMeta, KnownKeys, LinkId,
+    Listing, NameHash, NodeKind, NodeLookup, RemoteNode, Result, RevisionId, RevisionMeta,
+    StorageInfo, UploadSource,
 };
 use bytes::Bytes;
 use std::sync::Arc;
@@ -199,6 +199,7 @@ impl ShareTree {
             name_hash: None,
             trashed: false,
             unverified: None,
+            key_material: None,
         }
     }
 
@@ -368,56 +369,66 @@ impl Backend for ShareTree {
         self.inner.fetch_block(file, revision, index).await
     }
 
-    async fn upload_new(
+    async fn upload_new_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<(LinkId, RevisionId)> {
         if self.file {
             return Err(self.refuse());
         }
-        self.inner.upload_new(parent, name, source, meta).await
+        self.inner
+            .upload_new_with_keys(parent, name, source, meta, keys)
+            .await
     }
 
-    async fn upload_revision(
+    async fn upload_revision_with_keys(
         &self,
         file: &LinkId,
         base: &RevisionId,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<RevisionId> {
         if self.file {
             return Err(self.refuse());
         }
-        self.inner.upload_revision(file, base, source, meta).await
+        self.inner
+            .upload_revision_with_keys(file, base, source, meta, keys)
+            .await
     }
 
-    async fn create_folder(
+    async fn create_folder_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         mtime: SystemTime,
+        keys: &KnownKeys,
     ) -> Result<LinkId> {
         if self.file {
             return Err(self.refuse());
         }
-        self.inner.create_folder(parent, name, mtime).await
+        self.inner
+            .create_folder_with_keys(parent, name, mtime, keys)
+            .await
     }
 
-    async fn rename(
+    async fn rename_with_keys(
         &self,
         node: &LinkId,
         new_parent: Option<&LinkId>,
         new_name: &str,
         expected: Option<&NameHash>,
+        keys: &KnownKeys,
     ) -> Result<()> {
         if self.file {
             return Err(self.refuse());
         }
         self.inner
-            .rename(node, new_parent, new_name, expected)
+            .rename_with_keys(node, new_parent, new_name, expected, keys)
             .await
     }
 

@@ -93,6 +93,8 @@ fn backend_errno(error: &BackendError) -> i32 {
         BackendError::NotFound => libc::ENOENT,
         BackendError::AlreadyExists { .. } => libc::EEXIST,
         BackendError::PermissionDenied => libc::EACCES,
+        // Nothing was written; the node is asked about again (D146 amended).
+        BackendError::KeyMaterialChanged { .. } => libc::EACCES,
         BackendError::QuotaExceeded | BackendError::NestingTooDeep => libc::ENOSPC,
         BackendError::FileTooLarge => libc::EFBIG,
         BackendError::TooManyChildren => libc::EMLINK,

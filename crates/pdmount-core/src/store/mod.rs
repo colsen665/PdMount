@@ -37,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0004.sql"),
     include_str!("0005.sql"),
     include_str!("0006.sql"),
+    include_str!("0007.sql"),
 ];
 /// The sync thread checkpoints the WAL once no commit came for
 /// [`CHECKPOINT_IDLE`], or after [`CHECKPOINT_WRITES`] writes under steady
@@ -868,7 +869,7 @@ mod tests {
                 Ok((version, detail, other, indexes))
             })
             .expect("read");
-        assert_eq!((version, detail, other, indexes), (6, None, None, 1));
+        assert_eq!((version, detail, other, indexes), (7, None, None, 1));
     }
 
     #[test]
@@ -892,7 +893,7 @@ mod tests {
                 ))
             })
             .expect("read");
-        assert_eq!((version, rows), (6, 1));
+        assert_eq!((version, rows), (7, 1));
     }
 
     #[test]
@@ -923,7 +924,7 @@ mod tests {
                 ))
             })
             .expect("read");
-        assert_eq!((version, queued, found), (6, 1, 1));
+        assert_eq!((version, queued, found), (7, 1, 1));
     }
 
     #[test]
@@ -962,9 +963,52 @@ mod tests {
                 ))
             })
             .expect("read");
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         assert!(old.is_some_and(|at| at > 1_700_000_000), "{old:?}");
         assert_eq!(new, None, "a row made after the migration is unnotified");
+    }
+
+    #[test]
+    fn migration_0007_keeps_remote_rows_without_key_material() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let conn = Connection::open(&path).expect("open");
+        for sql in &MIGRATIONS[..6] {
+            conn.execute_batch(sql).expect("migration");
+        }
+        conn.pragma_update(None, "user_version", 6)
+            .expect("version");
+        conn.execute(
+            "INSERT INTO remote(link_id, name, kind, trashed) VALUES ('old', 'a', 1, 0)",
+            [],
+        )
+        .expect("old row");
+        drop(conn);
+        let store = Store::open(&path).expect("migrate");
+        let (version, old, new): (i64, Option<String>, Option<String>) = store
+            .read(|conn| {
+                conn.execute(
+                    "INSERT INTO remote(link_id, name, kind, trashed, key_material)
+                     VALUES ('new', 'b', 1, 0, 'ab')",
+                    [],
+                )?;
+                let key = |link: &str| {
+                    conn.query_row(
+                        "SELECT key_material FROM remote WHERE link_id = ?1",
+                        [link],
+                        |row| row.get(0),
+                    )
+                };
+                Ok((
+                    conn.pragma_query_value(None, "user_version", |row| row.get(0))?,
+                    key("old")?,
+                    key("new")?,
+                ))
+            })
+            .expect("read");
+        assert_eq!(version, 7);
+        assert_eq!(old, None, "unknown until the node is decoded again");
+        assert_eq!(new.as_deref(), Some("ab"));
     }
 
     #[test]

@@ -14,16 +14,18 @@ use crate::photos::{
 };
 use crate::shared::{CorePage, DegradedShare, ShareRole, SharedEntry, SharedListing, SharedWithMe};
 use crate::{
-    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventKind, EventPage, FileMeta, LinkId,
-    Listing, NameHash, NodeKind, NodeLookup, RemoteEvent, RemoteNode, Result, RevisionId,
-    SignaturePart, StorageInfo, Unverified, UploadSource,
+    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventKind, EventPage, FileMeta,
+    KeyMaterial, KnownKeys, LinkId, Listing, NameHash, NodeKind, NodeLookup, RemoteEvent,
+    RemoteNode, Result, RevisionId, SignaturePart, StorageInfo, Unverified, UploadSource,
 };
 use bytes::Bytes;
 use parking_lot::Mutex;
 use proton_drive_sdk::account::{AccountClient, AccountClientAdapter};
 use proton_drive_sdk::api::revision::RevisionDto;
 use proton_drive_sdk::client::{ProtonDriveClient, ProtonDriveDefaults};
-use proton_drive_sdk::error::{ApiError, HttpTransferError, TooManyRequestsException};
+use proton_drive_sdk::error::{
+    ApiError, HttpTransferError, KeyMaterialChanged, TooManyRequestsException,
+};
 use proton_drive_sdk::http::retry::DriveApiRetryMiddleware;
 use proton_drive_sdk::node::download::{
     CompletedDownloadManifestVerificationException, DataIntegrityException,
@@ -33,7 +35,9 @@ use proton_drive_sdk::node::file::FileOperations;
 use proton_drive_sdk::node::file::block_map::verify_block_listing;
 use proton_drive_sdk::node::revision::RevisionUid;
 use proton_drive_sdk::node::thumbnail::ThumbnailType;
-use proton_drive_sdk::node::{DegradedNode, Node, NodeMemberRole, NodeUid};
+use proton_drive_sdk::node::{
+    DegradedNode, ExpectedKeyMaterial, KeyMaterialDigest, Node, NodeMemberRole, NodeUid,
+};
 use proton_drive_sdk::photo::ProtonPhotosClient;
 use proton_drive_sdk::proton_sdk_rs2::auth::{TokenCredential, TokenRefreshError};
 use proton_drive_sdk::proton_sdk_rs2::client::ProtonApiDefaults;
@@ -158,7 +162,7 @@ fn drive_http(
 /// the SDK takes `ShareTargetType` as a closed enum, so one link of a type
 /// it does not know failed the whole page, and a Shared mount stayed empty.
 /// The official clients skip such a link
-/// (`cs/client/js/src/internal/sharing/apiService.ts:191-194`).
+/// (`cs/client/js/src/internal/sharing/apiService.ts:194-197`).
 #[derive(Clone)]
 pub struct SharedApi {
     http: reqwest_middleware::ClientWithMiddleware,
@@ -710,6 +714,44 @@ impl ProtonBackend {
         NodeUid::from_parts(self.volume.raw(), link.as_str())
     }
 
+    /// The fork's expectation of `keys` (D146 amended): each node's digest
+    /// as the core last saw it. A value that is not a digest is left out.
+    fn expected_keys(&self, keys: &KnownKeys) -> ExpectedKeyMaterial {
+        let mut expected = ExpectedKeyMaterial::new();
+        for (link, key_material) in keys.iter() {
+            match hex::decode(key_material.as_str())
+                .ok()
+                .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            {
+                Some(digest) => expected.insert(self.node_uid(link), KeyMaterialDigest(digest)),
+                None => tracing::debug!(%link, "ignoring key material that is not a digest"),
+            }
+        }
+        expected
+    }
+
+    /// A write whose node had other key material than expected (D146
+    /// amended): nothing was sent; the node is decoded again, fresh, so
+    /// that the core takes over its digest and signatures, as a listing or
+    /// an event would.
+    async fn with_fresh<T>(&self, result: Result<T>) -> Result<T> {
+        let Err(BackendError::KeyMaterialChanged { node, fresh: None }) = result else {
+            return result;
+        };
+        let fresh = match self.get_nodes_checked(std::slice::from_ref(&node)).await {
+            Ok(mut found) => found.pop().and_then(NodeLookup::found).map(Box::new),
+            Err(error) => {
+                tracing::warn!(link = %node, %error, "a node whose key material changed could not be read again");
+                None
+            }
+        };
+        tracing::warn!(
+            link = %node,
+            "a node's key material changed since it was read; the write was not sent"
+        );
+        Err(BackendError::KeyMaterialChanged { node, fresh })
+    }
+
     fn revision_uid(&self, file: &LinkId, revision: &RevisionId) -> RevisionUid {
         RevisionUid::new(
             self.node_uid(file),
@@ -896,9 +938,11 @@ fn parse_mode(value: &str) -> Option<u32> {
         .filter(|mode| *mode <= 0o7777)
 }
 
-/// Which of a node's signatures did not verify (fork P27): its name's, its
-/// key's (passphrase, or a folder's hash key) and its content key's, each
-/// with the signer it claims.
+/// Which of a node's signatures did not verify (fork P27 amended, D144):
+/// its name's; its key's (`author`: the passphrase, a file's content key, a
+/// folder's hash key and extended attributes); and a file's content's
+/// (`content_author`: the active revision's extended attributes), each with
+/// the signer it claims.
 fn unverified_signatures(node: &Node) -> Vec<(SignaturePart, Option<String>)> {
     fn claimed(error: &proton_drive_sdk::protobuf::SignatureVerificationError) -> Option<String> {
         error
@@ -918,7 +962,7 @@ fn unverified_signatures(node: &Node) -> Vec<(SignaturePart, Option<String>)> {
     if let Node::File(file) | Node::Photo(file) = node
         && let Some(PotentialObject::Degraded(error)) = &file.active_revision.content_author
     {
-        unverified.push((SignaturePart::ContentKey, claimed(error)));
+        unverified.push((SignaturePart::Content, claimed(error)));
     }
     unverified
 }
@@ -927,14 +971,34 @@ fn unverified_signatures(node: &Node) -> Vec<(SignaturePart, Option<String>)> {
 static UNVERIFIED: SeenNodes = SeenNodes::new();
 
 /// The node's failed signatures for [`RemoteNode::unverified`] (D132),
-/// logged at WARN once per node and process.
+/// logged at WARN once per node and process. The `key` part's digest covers
+/// the fork's digest of the link's key material (P27, D146). An all-zero one
+/// (a node not built from a link: an entity cache entry from before the
+/// field, which no conversion here reads) is taken as it is: an accept bound
+/// to it covers no other key material, and none bound to real key material
+/// covers it.
 fn unverified_of(node: &Node) -> Option<Unverified> {
     let failed = unverified_signatures(node);
+    if failed.is_empty() {
+        return None;
+    }
     let parts: Vec<(SignaturePart, Option<&str>)> = failed
         .iter()
         .map(|(part, signer)| (*part, signer.as_deref()))
         .collect();
-    let unverified = Unverified::of(&link_of(node.uid()), &node.base().name, &parts)?;
+    let revision = match node {
+        Node::File(file) | Node::Photo(file) => {
+            Some(RevisionId::new(file.active_revision.uid.revision_id.raw()))
+        }
+        Node::Folder(_) | Node::Album(_) => None,
+    };
+    let unverified = Unverified::of(
+        &link_of(node.uid()),
+        &node.base().name,
+        revision.as_ref(),
+        &node.base().key_material_digest.to_hex(),
+        &parts,
+    )?;
     warn_unverified(node.uid(), &unverified);
     Some(unverified)
 }
@@ -953,8 +1017,16 @@ fn warn_unverified(uid: &NodeUid, unverified: &Unverified) -> bool {
     true
 }
 
+/// The node's key-material digest (fork P27, D146) as the core keeps it.
+/// All zeros, which the fork gives only a node it did not build from a link
+/// or a creation request, is unknown: it would expect nothing real.
+fn key_material_of(digest: &KeyMaterialDigest) -> Option<KeyMaterial> {
+    (digest.as_bytes() != &[0; 32]).then(|| KeyMaterial::new(digest.to_hex()))
+}
+
 fn convert_node(node: Node) -> RemoteNode {
     let unverified = unverified_of(&node);
+    let key_material = key_material_of(&node.base().key_material_digest);
     match node {
         Node::Folder(folder) | Node::Album(folder) => RemoteNode {
             link_id: link_of(&folder.base.uid),
@@ -972,6 +1044,7 @@ fn convert_node(node: Node) -> RemoteNode {
             name_hash: None,
             trashed: folder.base.trash_time.is_some(),
             unverified,
+            key_material,
         },
         Node::File(file) | Node::Photo(file) => {
             let base = file.base.base;
@@ -1007,6 +1080,7 @@ fn convert_node(node: Node) -> RemoteNode {
                 name_hash: None,
                 trashed: base.trash_time.is_some(),
                 unverified,
+                key_material,
             }
         }
     }
@@ -1041,6 +1115,13 @@ fn map_error(error: anyhow::Error) -> BackendError {
 /// [`map_error`] for an error the caller keeps: a session check at the
 /// start, say, whose rate limit a retry must honour (D106).
 pub fn classify(error: &anyhow::Error) -> BackendError {
+    // Before anything sent (D146 amended); the adapter reads the node again.
+    if let Some(changed) = KeyMaterialChanged::find_in(error) {
+        return BackendError::KeyMaterialChanged {
+            node: link_of(&changed.node_uid),
+            fresh: None,
+        };
+    }
     if let Some(conflict) = cause::<NodeWithSameNameExistsError>(error) {
         return BackendError::AlreadyExists {
             existing: conflict
@@ -1708,17 +1789,20 @@ impl Backend for ProtonBackend {
         Ok(Bytes::from(buf))
     }
 
-    async fn upload_new(
+    async fn upload_new_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<(LinkId, RevisionId)> {
+        let key_material = self.expected_keys(keys);
         let result = self
             .authed(|client| {
                 let source = source.clone();
                 let meta = meta.clone();
+                let client = client.with_expected_key_material(key_material.clone());
                 async move {
                     let (size, reader) = open_source(source).await?;
                     let mut uploader = client
@@ -1740,24 +1824,28 @@ impl Backend for ProtonBackend {
                     Self::upload(uploader, reader).await
                 }
             })
-            .await?;
+            .await;
+        let result = self.with_fresh(result).await?;
         Ok((
             link_of(&result.node_uid),
             RevisionId::new(result.revision_uid.revision_id.raw()),
         ))
     }
 
-    async fn upload_revision(
+    async fn upload_revision_with_keys(
         &self,
         file: &LinkId,
         base: &RevisionId,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<RevisionId> {
+        let key_material = self.expected_keys(keys);
         let result = self
             .authed(|client| {
                 let source = source.clone();
                 let meta = meta.clone();
+                let client = client.with_expected_key_material(key_material.clone());
                 async move {
                     let (size, reader) = open_source(source).await?;
                     let mut uploader = client
@@ -1776,33 +1864,41 @@ impl Backend for ProtonBackend {
                     Self::upload(uploader, reader).await
                 }
             })
-            .await?;
+            .await;
+        let result = self.with_fresh(result).await?;
         Ok(RevisionId::new(result.revision_uid.revision_id.raw()))
     }
 
-    async fn create_folder(
+    async fn create_folder_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         mtime: SystemTime,
+        keys: &KnownKeys,
     ) -> Result<LinkId> {
+        let key_material = self.expected_keys(keys);
         let folder = self
-            .authed(|client| async move {
-                client
-                    .create_folder(self.node_uid(parent), name.to_owned(), Some(mtime))
-                    .await
-                    .map_err(map_error)
+            .authed(|client| {
+                let client = client.with_expected_key_material(key_material.clone());
+                async move {
+                    client
+                        .create_folder(self.node_uid(parent), name.to_owned(), Some(mtime))
+                        .await
+                        .map_err(map_error)
+                }
             })
-            .await?;
+            .await;
+        let folder = self.with_fresh(folder).await?;
         Ok(link_of(&folder.base.uid))
     }
 
-    async fn rename(
+    async fn rename_with_keys(
         &self,
         node: &LinkId,
         new_parent: Option<&LinkId>,
         new_name: &str,
         expected: Option<&NameHash>,
+        keys: &KnownKeys,
     ) -> Result<()> {
         let original = match expected {
             Some(hash) => Some(hash_from_hex(hash.as_str()).ok_or_else(|| {
@@ -1812,11 +1908,13 @@ impl Backend for ProtonBackend {
         };
         // A refusal (code 2000) comes back as its message's reading, the
         // last resort of `refused_move`.
+        let key_material = self.expected_keys(keys);
         let refused = self
             .authed(|client| {
                 let uid = self.node_uid(node);
                 let new_name = new_name.to_owned();
                 let original = original.clone();
+                let client = client.with_expected_key_material(key_material.clone());
                 async move {
                     match (new_parent, original) {
                         (Some(parent), None) => {
@@ -1853,7 +1951,8 @@ impl Backend for ProtonBackend {
                     )
                 }
             })
-            .await?;
+            .await;
+        let refused = self.with_fresh(refused).await?;
         match refused {
             None => Ok(()),
             Some(by_message) => {
@@ -2369,6 +2468,198 @@ mod tests {
             "logged once per node, by the conversion"
         );
         assert_eq!(convert_node(folder("p27-verified", true)).unverified, None);
+    }
+
+    /// D144 (fork P27 amended): a file whose active revision's extended
+    /// attributes do not verify (`content_author`) is unverified in
+    /// `content`, with a digest over its link and active revision, so a new
+    /// revision with the same failure asks again; a content key that does not
+    /// verify comes in `author` and is reported as `key`, over the link only.
+    #[test]
+    fn a_file_is_unverified_in_content_per_revision_and_in_key_for_its_content_key() {
+        use proton_drive_sdk::author::Author;
+        use proton_drive_sdk::node::NodeBase;
+        use proton_drive_sdk::node::file::{FileContentDigests, FileNode, FileOrFileDraftNode};
+        use proton_drive_sdk::node::revision::Revision;
+        use proton_drive_sdk::protobuf::SignatureVerificationError;
+        let stranger = || {
+            PotentialObject::Degraded(SignatureVerificationError {
+                claimed_author: Some(proton_drive_sdk::protobuf::Author {
+                    email_address: "x@example.test".into(),
+                }),
+                message: "Could not verify the author of this item".into(),
+            })
+        };
+        let verified = || PotentialObject::Node(Author::default());
+        let file = |revision: &str, key_fails: bool, content_fails: bool| {
+            let uid = NodeUid::from_parts("volume", "d144-file");
+            Node::File(FileNode {
+                base: FileOrFileDraftNode {
+                    base: NodeBase {
+                        uid: uid.clone(),
+                        parent_uid: Some(NodeUid::from_parts("volume", "parent")),
+                        name: "f.txt".to_owned(),
+                        name_author: verified(),
+                        author: if key_fails { stranger() } else { verified() },
+                        ..NodeBase::default()
+                    },
+                    media_type: "text/plain".to_owned(),
+                },
+                active_revision: Revision {
+                    uid: RevisionUid::new(
+                        uid,
+                        proton_drive_sdk::revision::RevisionId::new(revision.to_owned()),
+                    ),
+                    creation_time: Default::default(),
+                    size_on_cloud_storage: 0,
+                    claimed_size: None,
+                    claimed_digests: FileContentDigests::default(),
+                    claimed_modification_time: None,
+                    thumbnails: Vec::new(),
+                    additional_claimed_metadata: None,
+                    content_author: Some(if content_fails {
+                        stranger()
+                    } else {
+                        verified()
+                    }),
+                    claimed_block_sizes: None,
+                },
+                total_size_on_cloud_storage: 0,
+            })
+        };
+        let link = LinkId::new("d144-file");
+        let r1 = RevisionId::new("r1");
+
+        let first = convert_node(file("r1", false, true))
+            .unverified
+            .expect("unverified");
+        assert_eq!(first.parts(), [SignaturePart::Content]);
+        assert_eq!(first.signer, "x@example.test");
+        let expected = Unverified::of(
+            &link,
+            "f.txt",
+            Some(&r1),
+            &proton_drive_sdk::node::KeyMaterialDigest::default().to_hex(),
+            &[(SignaturePart::Content, Some("x@example.test"))],
+        )
+        .expect("failure");
+        assert_eq!(first.digest, expected.digest, "over the link and r1");
+        assert!(first.digest.starts_with("content:"), "{}", first.digest);
+
+        let second = convert_node(file("r2", false, true))
+            .unverified
+            .expect("unverified");
+        assert_ne!(second.digest, first.digest);
+        assert!(
+            !second.covered_by(&first.digest),
+            "a new revision with the same failure asks again"
+        );
+
+        let key = convert_node(file("r1", true, false))
+            .unverified
+            .expect("unverified");
+        assert_eq!(
+            key.parts(),
+            [SignaturePart::Key],
+            "the content key is `key`"
+        );
+        assert_eq!(key.signer, "x@example.test");
+        let key_r2 = convert_node(file("r2", true, false))
+            .unverified
+            .expect("unverified");
+        assert!(
+            key_r2.covered_by(&key.digest),
+            "the key's digest: the link only"
+        );
+
+        assert_eq!(convert_node(file("r1", false, false)).unverified, None);
+    }
+
+    /// D146 (fork P27 amended again): the `key` part's digest covers the
+    /// fork's digest of the link's key material, so it changes when that
+    /// does (the server swapped the node key or a file's content key under
+    /// the same claimed signer) and not with a rename or a new revision;
+    /// an accept of `key` still covers a later failure of fewer parts.
+    #[test]
+    fn the_key_digest_follows_the_key_material_digest() {
+        use proton_drive_sdk::author::Author;
+        use proton_drive_sdk::node::file::{FileContentDigests, FileNode, FileOrFileDraftNode};
+        use proton_drive_sdk::node::revision::Revision;
+        use proton_drive_sdk::node::{KeyMaterialDigest, NodeBase};
+        use proton_drive_sdk::protobuf::SignatureVerificationError;
+        let stranger = || {
+            PotentialObject::Degraded(SignatureVerificationError {
+                claimed_author: Some(proton_drive_sdk::protobuf::Author {
+                    email_address: "x@example.test".into(),
+                }),
+                message: "Could not verify the author of this item".into(),
+            })
+        };
+        let verified = || PotentialObject::Node(Author::default());
+        let file = |name: &str, revision: &str, keys: u8, name_fails: bool| {
+            let uid = NodeUid::from_parts("volume", "d146-file");
+            Node::File(FileNode {
+                base: FileOrFileDraftNode {
+                    base: NodeBase {
+                        uid: uid.clone(),
+                        parent_uid: Some(NodeUid::from_parts("volume", "parent")),
+                        name: name.to_owned(),
+                        name_author: if name_fails { stranger() } else { verified() },
+                        author: stranger(),
+                        key_material_digest: KeyMaterialDigest([keys; 32]),
+                        ..NodeBase::default()
+                    },
+                    media_type: "text/plain".to_owned(),
+                },
+                active_revision: Revision {
+                    uid: RevisionUid::new(
+                        uid,
+                        proton_drive_sdk::revision::RevisionId::new(revision.to_owned()),
+                    ),
+                    creation_time: Default::default(),
+                    size_on_cloud_storage: 0,
+                    claimed_size: None,
+                    claimed_digests: FileContentDigests::default(),
+                    claimed_modification_time: None,
+                    thumbnails: Vec::new(),
+                    additional_claimed_metadata: None,
+                    content_author: Some(verified()),
+                    claimed_block_sizes: None,
+                },
+                total_size_on_cloud_storage: 0,
+            })
+        };
+        let key = |node: Node| convert_node(node).unverified.expect("unverified");
+
+        let accepted = key(file("f.txt", "r1", 1, false));
+        assert_eq!(accepted.parts(), [SignaturePart::Key]);
+        let expected = Unverified::of(
+            &LinkId::new("d146-file"),
+            "f.txt",
+            Some(&RevisionId::new("r1")),
+            &KeyMaterialDigest([1; 32]).to_hex(),
+            &[(SignaturePart::Key, Some("x@example.test"))],
+        )
+        .expect("failure");
+        assert_eq!(accepted.digest, expected.digest, "over the fork's digest");
+
+        let swapped = key(file("f.txt", "r1", 2, false));
+        assert_ne!(swapped.digest, accepted.digest);
+        assert!(
+            !swapped.covered_by(&accepted.digest),
+            "other key material under the same signer asks again"
+        );
+        assert!(
+            key(file("g.txt", "r2", 1, false)).covered_by(&accepted.digest),
+            "a rename or a new revision keeps the accept"
+        );
+
+        let both = key(file("f.txt", "r1", 1, true));
+        assert_eq!(both.parts(), [SignaturePart::Name, SignaturePart::Key]);
+        assert!(
+            accepted.covered_by(&both.digest),
+            "an accept of more parts covers fewer"
+        );
     }
 
     /// The SDK's own path: an active key that no stored passphrase opens.
@@ -3483,6 +3774,83 @@ mod tests {
     }
 
     /// Sessions made offline, for the clients' bookkeeping.
+    /// D146 amended: the key material the core knows reaches the fork as
+    /// its expectation, per node uid; the fork's `KeyMaterialChanged`
+    /// becomes the backend's, and the adapter reads that node again (here
+    /// it cannot: the server refuses) before reporting it; other results
+    /// pass through without a request. All zeros is unknown key material.
+    #[tokio::test]
+    async fn a_changed_key_material_is_read_again_and_reported() {
+        use proton_drive_sdk::node::KeyMaterialDigest;
+        let (url, requests) = serve(vec![
+            answer(
+                "422 Unprocessable Entity",
+                br#"{"Code":2501,"Error":"gone"}"#
+            );
+            3
+        ])
+        .await;
+        let session = offline::session_at("s", &url);
+        let backend = ProtonBackend::with_root(
+            offline::drive(&session),
+            session.token_credential.clone(),
+            "user".into(),
+            "volume",
+            LinkId::new("root"),
+        );
+
+        let seven = KeyMaterialDigest([7; 32]);
+        let keys = KnownKeys::none()
+            .with(&LinkId::new("a"), Some(&KeyMaterial::new(seven.to_hex())))
+            .with(&LinkId::new("b"), Some(&KeyMaterial::new("not a digest")));
+        let expected = backend.expected_keys(&keys);
+        assert_eq!(
+            expected.get(&NodeUid::from_parts("volume", "a")),
+            Some(seven)
+        );
+        assert_eq!(expected.get(&NodeUid::from_parts("volume", "b")), None);
+        assert!(backend.expected_keys(&KnownKeys::none()).is_empty());
+        assert_eq!(key_material_of(&KeyMaterialDigest([0; 32])), None);
+        assert_eq!(
+            key_material_of(&seven),
+            Some(KeyMaterial::new(seven.to_hex()))
+        );
+
+        let fork = anyhow::Error::new(KeyMaterialChanged {
+            node_uid: NodeUid::from_parts("volume", "a"),
+        })
+        .context("creating a folder");
+        let changed = classify(&fork);
+        assert_eq!(
+            changed,
+            BackendError::KeyMaterialChanged {
+                node: LinkId::new("a"),
+                fresh: None
+            }
+        );
+
+        assert_eq!(backend.with_fresh(Ok(1)).await, Ok(1));
+        assert_eq!(
+            backend.with_fresh::<()>(Err(BackendError::NotFound)).await,
+            Err(BackendError::NotFound)
+        );
+        assert!(requests.lock().is_empty(), "nothing read again");
+        assert_eq!(
+            backend.with_fresh::<()>(Err(changed)).await,
+            Err(BackendError::KeyMaterialChanged {
+                node: LinkId::new("a"),
+                fresh: None
+            })
+        );
+        let requests = requests.lock().clone();
+        assert!(
+            requests
+                .first()
+                .is_some_and(|line| line.starts_with("POST /drive/v2/volumes/volume/links ")),
+            "the node read again: {requests:?}"
+        );
+    }
+
     mod offline {
         use super::*;
         use proton_drive_sdk::proton_sdk_rs2::cache::InMemoryCacheRepository;

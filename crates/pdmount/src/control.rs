@@ -410,6 +410,10 @@ pub struct SignatureReply {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SignatureAcceptReply {
     pub node: SignatureReply,
+    /// Parked entries whose write the node refused, retried by the accept
+    /// (M7.0.7c); 0 from a daemon before it.
+    #[serde(default)]
+    pub retried: u64,
 }
 
 /// `SignaturesCheck`: the running check, or the last one.

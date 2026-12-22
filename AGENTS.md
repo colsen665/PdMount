@@ -30,12 +30,13 @@ Status, the next action, open questions and handoff notes are in **`TODO.md`**.
 | `DESIGN.md` | The specification |
 | `docs/user-guide.md` | The user guide: task-oriented, points to `DESIGN.md` for reference |
 | `docs/sdk-patches.md` | SDK fork patches P1–P28: targets, fixes, upstream tracking |
-| `docs/sdk-parity.md` | Parity of the fork and PdMount with the official SDK at `cs/v0.33.0` (M6.0.2, D099): findings per area, proposed patches P20 onward |
+| `docs/sdk-parity.md` | Parity of the fork and PdMount with the official SDK at `cs/v0.33.0` (M6.0.2, D099): findings per area, proposed patches P20 onward; the follow-up to `js/v0.24.0` (M7.0.1) |
 | `docs/pdcli-evaluation.md` | Why the project is not a pdcli fork; what is reused from it |
 | `docs/sdk-evaluation-narrrl.md` | The community SDK `narrrl/proton-sdk-rs` against rs2 and the fork (M6.0.5): patches, departures, auth, build, cost of switching, recommendation |
 | `docs/plans/m3.md` | M3 task specifications (D039); work one task per session, status stays in `TODO.md` |
 | `docs/plans/m4.md` | M4 task specifications (D056); one task or a recommended batch per session, status stays in `TODO.md` |
 | `docs/multi-task-runs.md` | How a request for several plan tasks is run with agents: scope, waves, briefs, integration, CI, review (D098) |
+| `docs/orchestration.md` | Orchestration profile: the settings for multi-task runs with agents, and the task specification (T1–T9) every new plan task meets (D143) |
 | `docs/plans/m5.md`, `docs/plans/m6.md`, `docs/plans/m7.md` | M5 (D074–D076, D078–D081), M6 (D077) and M7 task specifications; status stays in `TODO.md` |
 | `docs/security/` | Threat model (D070) and security review reports (`<date>-review/`: area reports, `verification.md`) |
 | `docs/reports/` | Reports with Mermaid diagrams (GitHub renders them), one per task: `m6.0.11-request-flow.md`, the large-file request flow before and after M6.0.11 (D135) |
@@ -59,6 +60,7 @@ Status, the next action, open questions and handoff notes are in **`TODO.md`**.
 - **Decisions:** entries with `accepted` / `user` in `docs/decisions.md` are fixed; ask the user before changing one.
   Entries with `proposed` / `claude` are open for review.
 - **A request for several tasks** ("implement Mn", "Mn until Mn.m", "Mn except Mn.m"): follow `docs/multi-task-runs.md`.
+- **Plan tasks:** a new or changed plan task meets the task specification in `docs/orchestration.md` (fields T1–T9, D143).
 - **Keeping documents in sync:** every design change updates `DESIGN.md`, `docs/decisions.md` (new or superseding entry) and
   `TODO.md` in the same commit.
 - **End of every session:** update `TODO.md`: the "Last updated" line, the Next action, the checkboxes, and a rewrite of Handoff notes
@@ -83,14 +85,15 @@ Design docs cite `prefix/file:line` against local sources:
 | `sdk/` | `…/proton-drive-sdk-0.5.1/src/` | 0.5.1 |
 | `rs2/` | `…/proton-sdk-rs2-0.5.1/src/` | 0.5.1 |
 | `pdcli/` | `…/pdcli-0.4.0/src/` | 0.4.0 |
-| `cs/` | `<official SDK checkout>/` (official Proton Drive SDK, C# and JS) | tag `cs/v0.33.0` = `05c91159` (contains `js/v0.23.0`) |
+| `cs/` | `<official SDK checkout>/` (official Proton Drive SDK, C# and JS) | tag `cs/v0.34.0` = `f62d6433` (contains `js/v0.25.0`; M7.0.3). Upstream rewrote its history in November and again in December 2026; old hashes: `docs/sdk-parity.md`, "Follow-up to `js/v0.24.0`" and "Follow-up to `cs/v0.34.0`" |
 
 `sdk/` and `rs2/` cite upstream's published crates, not the fork; patched behaviour is cited as its patch (Pn). Dated
 records (`docs/security/*-review/`, `docs/plans/m3.md`, `docs/plans/m4.md`, `docs/pdcli-evaluation.md`,
-`docs/handoff-log.md`) cite 0.4.0, and `cs/` at `js/v0.21.0` (`e6a661f5`), and are not updated.
+`docs/handoff-log.md`) cite 0.4.0, and `cs/` at `js/v0.21.0` (`e6a661f5`, now `0ce43f7c`), and are not updated. `docs/sdk-parity.md` cites `cs/` at the tag
+its header names.
 
 Also used: `proton-crypto` 0.12.1. A cargo registry cleanup deletes these sources. To restore them, create a scratch crate under the
-scratchpad directory that depends on the exact versions and run `cargo fetch`. To restore `cs/`: `git clone https://github.com/ProtonDriveApps/sdk <dir> && git -C <dir> checkout cs/v0.33.0`.
+scratchpad directory that depends on the exact versions and run `cargo fetch`. To restore `cs/`: `git clone https://github.com/ProtonDriveApps/sdk <dir> && git -C <dir> checkout cs/v0.34.0`.
 
 ## Git
 
@@ -218,7 +221,7 @@ write it there; never copy a value into a tracked file or a commit message.**
 - `pdmount fake root --name <n> [--owner <user>] [--role viewer|editor|admin] [--from <local dir>] <dir>` (test builds): a root folder on the fake, printing `<volume> <root> [<share>]` for a `[[roots.tree]]` of `kind = "test"` (D110; `x14.sh`).
 - `pdmount fake share-file --name <n> --owner <user> [--role <role>] --from <file> <dir>`, `fake share-role --role viewer|editor|admin|none <share> <dir>`, `fake core-signal <dir>` (test builds): a shared single file, a role change or revocation, and a `DriveShareRefresh` on the core event stream, for a `kind = "shared"` root (D112; `x15.sh`).
 - `pdmount fake photo add --name <n> --from <file> --captured <unix s> [--tag <n>]... [--related-to <name>] <dir>`, `fake photo seed --count <n> [--years <n>] [--until <unix s>] <dir>`, `fake photo delete --name <n> <dir>` (test builds): the fake drive user's Photos volume, its timeline and events, for a `kind = "photos"` root (D113; `x17.sh`).
-- `pdmount fake unverified --part name|key|content-key [--signer <address>] [--clear] --path <path> | --photo <name> <dir>` (test builds): a signature of a node that does not verify (D132), seen by the daemons at their next event poll (`x18.sh`).
+- `pdmount fake unverified --part name|key|content [--signer <address>] [--clear] --path <path> | --photo <name> <dir>` (test builds): a signature of a node that does not verify (D132), seen by the daemons at their next event poll (`x18.sh`); `fake unverified --rekey [--quiet] --path <path> | --photo <name> <dir>` swaps the node's key material under the same signer (D146); with `--quiet` without an event, so a daemon finds it at a listing or a write (D146 amended).
 - `scripts/bench/m4.sh [git|untar|read|slo|gc|all]`: the M4 exit benchmarks on a fake mount with the 80 ms / 20 MB/s
   profile (D057); about 15 min plus the first clone of git.git from kernel.org. State in `BENCH_ROOT` (default
   `~/.cache/pdmount-bench`), report in `target/bench/m4-<date>/report.md`; exit 1 if a row fails.

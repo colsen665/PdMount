@@ -42,7 +42,7 @@ pub struct FoundView {
     pub link: String,
     /// Its path in the tree now; `None` when the tree does not place it.
     pub path: Option<String>,
-    /// The failed parts: `name`, `key`, `content key`.
+    /// The failed parts: `name`, `key`, `content`.
     pub parts: Vec<String>,
     /// The claimed signers, `anonymous` for none.
     pub signer: String,
@@ -69,6 +69,34 @@ fn covered(digest: &str, accepted: &str) -> bool {
     digest
         .split_whitespace()
         .all(|token| accepted.contains(&token))
+}
+
+/// What changed of a found node whose accept (`accepted`) no longer covers
+/// its failures (`digest`): per part whose token is not accepted, "key
+/// material or its signer changed since the accept" for `key` when a `key`
+/// token was accepted, "`<part>` changed since the accept" for another part that was,
+/// and "`<part>` failed since the accept" for a part that was not.
+fn no_longer_covered(digest: &str, accepted: &str) -> Vec<String> {
+    let accepted: Vec<&str> = accepted.split_whitespace().collect();
+    let part_of = |token: &str| {
+        token
+            .split_once(':')
+            .map_or(token, |(part, _)| part)
+            .to_owned()
+    };
+    digest
+        .split_whitespace()
+        .filter(|token| !accepted.contains(token))
+        .map(|token| {
+            let part = part_of(token);
+            let was_accepted = accepted.iter().any(|known| part_of(known) == part);
+            match (part.as_str(), was_accepted) {
+                ("key", true) => "key material or its signer changed since the accept".to_owned(),
+                (_, true) => format!("{part} changed since the accept"),
+                (_, false) => format!("{part} failed since the accept"),
+            }
+        })
+        .collect()
 }
 
 /// The id a user names a found node by.
@@ -173,14 +201,33 @@ impl Signatures {
     }
 
     /// The tree's state of `link` now: found with these failures, or
-    /// verified (`None`). Returns whether it was not found before.
+    /// verified (`None`). Returns whether it counts as newly found for the
+    /// notification: it was not found before, or an accept covered its
+    /// failures until now and no longer does (D146 amended: other key
+    /// material, a new part, another signer), which is logged at WARN with
+    /// the link and what changed.
     pub fn observe(&self, link: &LinkId, unverified: Option<&Unverified>) -> bool {
         let mut known = self.known.lock();
         match unverified {
             Some(unverified) => match known.get_mut(link) {
                 Some(entry) => {
+                    let lost = entry.accepted.as_deref().and_then(|accepted| {
+                        (covered(&entry.digest, accepted) && !covered(&unverified.digest, accepted))
+                            .then(|| no_longer_covered(&unverified.digest, accepted))
+                    });
                     entry.digest.clone_from(&unverified.digest);
-                    false
+                    drop(known);
+                    let Some(changed) = lost else {
+                        return false;
+                    };
+                    tracing::warn!(
+                        %link,
+                        changed = changed.join("; "),
+                        mode = self.mode.as_str(),
+                        "a node's accept no longer covers its signatures; it is asked about again \
+                         (`pdmount signatures list`)"
+                    );
+                    true
                 }
                 None => {
                     known.insert(
@@ -338,7 +385,7 @@ mod tests {
 
     fn unverified(link: &LinkId, parts: &[SignaturePart]) -> Unverified {
         let failed: Vec<_> = parts.iter().map(|part| (*part, None)).collect();
-        Unverified::of(link, "n", &failed).expect("failures")
+        Unverified::of(link, "n", None, "", &failed).expect("failures")
     }
 
     #[test]
@@ -353,10 +400,17 @@ mod tests {
         signatures.set_accepted(&link, &name.digest);
         assert!(!signatures.refuses(&link, Some(&name)));
         let both = unverified(&link, &[SignaturePart::Name, SignaturePart::Key]);
-        assert!(!signatures.observe(&link, Some(&both)));
+        assert!(
+            signatures.observe(&link, Some(&both)),
+            "no longer covered by its accept: counted again"
+        );
         assert!(
             signatures.refuses(&link, Some(&both)),
             "a new part asks again"
+        );
+        assert!(
+            !signatures.observe(&link, Some(&both)),
+            "counted once: still refused, not refused again"
         );
         assert_eq!(
             signatures.links_of(&id_of(&link)),
@@ -375,6 +429,54 @@ mod tests {
         let warn = Signatures::new(SignatureMode::Warn, Vec::new());
         warn.observe(&link, Some(&name));
         assert!(!warn.refuses(&link, Some(&name)));
+    }
+
+    #[test]
+    fn a_node_whose_accept_stops_covering_it_counts_again() {
+        let link = LinkId::new("l");
+        let key = |keys: &str| {
+            Unverified::of(&link, "n", None, keys, &[(SignaturePart::Key, Some("s@x"))])
+                .expect("failures")
+        };
+        for mode in [SignatureMode::Refuse, SignatureMode::Warn] {
+            let signatures = Signatures::new(mode, Vec::new());
+            assert!(signatures.observe(&link, Some(&key("old"))));
+            signatures.set_accepted(&link, &key("old").digest);
+            assert!(!signatures.observe(&link, Some(&key("old"))), "covered");
+            assert!(
+                signatures.observe(&link, Some(&key("new"))),
+                "other key material: counted as refused again"
+            );
+            assert_eq!(
+                signatures.refuses(&link, Some(&key("new"))),
+                mode == SignatureMode::Refuse
+            );
+            assert!(
+                !signatures.observe(&link, Some(&key("newer"))),
+                "not covered before either"
+            );
+            assert_eq!(
+                signatures.counts(),
+                (1, usize::from(mode == SignatureMode::Refuse))
+            );
+        }
+    }
+
+    #[test]
+    fn what_an_accept_no_longer_covers_is_named() {
+        let accepted = "key:1111 name:2222";
+        assert_eq!(
+            no_longer_covered("key:3333 name:2222 content:4444", accepted),
+            [
+                "key material or its signer changed since the accept",
+                "content failed since the accept"
+            ]
+        );
+        assert_eq!(
+            no_longer_covered("name:5555", accepted),
+            ["name changed since the accept"]
+        );
+        assert!(no_longer_covered("key:1111", accepted).is_empty());
     }
 
     #[test]

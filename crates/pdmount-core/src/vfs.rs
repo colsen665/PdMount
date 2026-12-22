@@ -19,7 +19,9 @@
 
 use crate::conflicts::{ConflictKind, ConflictNote, Namer};
 use crate::errors::CoreError;
-use pdmount_backend::{LinkId, NameHash, NodeKind, RemoteNode, RevisionId, Unverified};
+use pdmount_backend::{
+    KeyMaterial, LinkId, NameHash, NodeKind, RemoteNode, RevisionId, Unverified,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -62,6 +64,11 @@ pub struct RemoteState {
     /// Signatures that did not verify at the last decode (D132); kept in
     /// the store's `signatures` table.
     pub unverified: Option<Unverified>,
+    /// The backend's digest of the node's key material at the last decode
+    /// (D146 amended), which every write that encrypts to the node's keys
+    /// expects; `None` until a decode gives it (a node this device made, a
+    /// row from before schema 7).
+    pub key_material: Option<KeyMaterial>,
 }
 
 impl RemoteState {
@@ -77,13 +84,15 @@ impl RemoteState {
             sha1: node.sha1,
             name_hash: node.name_hash.clone(),
             unverified: node.unverified.clone(),
+            key_material: node.key_material.clone(),
         }
     }
 
     /// This state with the placement (parent, name, name hash) of `fresh`,
     /// which is the same node. The content fields stay: a newer revision is
-    /// a matter of the upload rules. So do the failed signatures: only a
-    /// whole decode ([`RemoteState::from_remote`]) replaces them.
+    /// a matter of the upload rules. So do the failed signatures and the key
+    /// material: only a whole decode ([`RemoteState::from_remote`]) or
+    /// [`Tree::set_key_state`] replaces them.
     pub fn with_placement_of(&self, fresh: &RemoteNode) -> Self {
         Self {
             parent_link: fresh.parent_link_id.clone(),
@@ -814,7 +823,32 @@ impl Tree {
                     && known.name == remote.name
                     && (remote.kind == NodeKind::Folder || known.rev == remote.active_revision)
                     && known.unverified == remote.unverified
+                    // Unknown key material is filled in from the echo
+                    // ([`Tree::set_key_state`]) without a listing.
+                    && (known.key_material.is_none() || known.key_material == remote.key_material)
             })
+    }
+
+    /// Takes over the failed signatures and the key material of `fresh`, a
+    /// fresh decode of `ino`'s remote node (D146 amended): after a write
+    /// found the key material changed, or from an event's echo of a node
+    /// this device made. Placement and content stay, as for
+    /// [`RemoteState::with_placement_of`]. Returns whether anything changed.
+    pub fn set_key_state(&mut self, ino: Ino, fresh: &RemoteNode) -> bool {
+        let Some(remote) = self
+            .nodes
+            .get_mut(&ino)
+            .and_then(|node| node.remote.as_mut())
+            .filter(|remote| remote.link == fresh.link_id)
+        else {
+            return false;
+        };
+        if (&remote.unverified, &remote.key_material) == (&fresh.unverified, &fresh.key_material) {
+            return false;
+        }
+        remote.unverified.clone_from(&fresh.unverified);
+        remote.key_material.clone_from(&fresh.key_material);
+        true
     }
 
     /// The listed directories that hold `ino`: its local parent and the
@@ -1364,11 +1398,14 @@ impl Tree {
                         .nodes
                         .get(&ino)
                         .and_then(|node| node.remote.as_ref())
-                        .is_none_or(|known| known.unverified != remote.unverified);
+                        .is_none_or(|known| {
+                            known.unverified != remote.unverified
+                                || known.key_material != remote.key_material
+                        });
                     self.set_remote(ino, Some(remote.clone()));
                     self.refresh_attrs(ino, &remote, &mut fx);
                     if signatures_changed {
-                        // Its row carries them (D132).
+                        // Its row carries them (D132, D146 amended).
                         push_unique(&mut fx.changes.changed, ino);
                     }
                     if !follows.contains(&ino) {
@@ -2301,6 +2338,7 @@ mod tests {
             sha1: None,
             name_hash: None,
             unverified: None,
+            key_material: None,
         }
     }
 
@@ -2319,6 +2357,7 @@ mod tests {
             name_hash: None,
             trashed: false,
             unverified: None,
+            key_material: None,
         }
     }
 

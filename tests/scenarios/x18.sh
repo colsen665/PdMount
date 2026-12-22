@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# X18 (DESIGN.md §6.3, §15.3, D132 amended): nodes whose signatures do not
-# verify, on the fake. A file whose content key and a folder whose key "do
-# not verify" (the fake marks them) are listed and stat, but open, rename,
-# delete, a create inside and a listing of the folder answer EACCES (My
-# Files refuses by default); `status` counts them; `signatures check` finds
-# a third one in a folder never listed; an accept opens the file, also after
-# a remount, while the folder stays refused; once they verify again the list
-# is empty. Fake, live mode only.
+# X18 (DESIGN.md §6.3, §15.3, D132 amended, D144): nodes whose signatures do
+# not verify, on the fake. A file whose content (its active revision's
+# extended attributes) and a folder whose key "do not verify" (the fake
+# marks them) are listed and stat, but open, rename, delete, a create
+# inside and a listing of the folder answer EACCES (My Files refuses by
+# default); `status` counts them; `signatures check` finds a third one in a
+# folder never listed; an accept opens the file, also after a remount, while
+# the folder stays refused; an accept of the folder's key holds until the
+# fake swaps its key material under the same signer (D146), and a new accept
+# covers it again; a swap the fake announces with no event refuses the next
+# create in the folder, which finds it refused again (D146 amended), and a
+# new accept alone sends the parked create (M7.0.7c); once they verify
+# again the list is empty. Fake, live mode only.
 source "$(dirname "$0")/lib.sh"
 [[ $BACKEND == fake ]] || { echo "x18 marks signatures on the fake; skipped for BACKEND=$BACKEND"; exit 0; }
 x_live_only
@@ -16,7 +21,7 @@ make_workdir
 area=$TEST_ROOT/x18
 remote=/pdmount-test/x18
 
-marks=("content-key $remote/a.txt" "key $remote/dir" "name $remote/deep/sub/hidden.txt")
+marks=("content $remote/a.txt" "key $remote/dir" "name $remote/deep/sub/hidden.txt")
 unmark_all() {
     local mark
     for mark in "${marks[@]}"; do
@@ -46,6 +51,12 @@ expect_eacces() { # <what> <command...>
     shift
     if out=$("$@" 2>&1); then fail "$what succeeded"; fi
     grep -q 'Permission denied' <<<"$out" || fail "$what: not EACCES: $out"
+}
+refused() { # <path suffix>
+    pd signatures list --json 2>/dev/null | python3 -I -c '
+import json, sys
+nodes = [n for n in json.load(sys.stdin) if (n.get("path") or "").endswith(sys.argv[1])]
+sys.exit(0 if len(nodes) == 1 and nodes[0]["refused"] else 1)' "$1"
 }
 id_of() { # <path suffix>
     pd signatures list --json | python3 -I -c '
@@ -119,6 +130,49 @@ mount_now
 expect_eq "a.txt" "$(cat "$area/a.txt")" "content a"
 expect_eacces "a create in dir" touch "$area/dir/new.txt"
 pd signatures list | grep -Fq "$remote/deep/sub/hidden.txt" || fail "hidden.txt is gone after the remount"
+
+step "an accept of the folder's key holds for its key material only"
+dir_id=$(id_of /dir)
+pd signatures accept "$dir_id"
+ls "$area/dir" >/dev/null || fail "ls dir after its accept"
+status_text | grep -Eq '^Signatures: 3 unverified, 1 refused \(pdmount signatures list\)$' ||
+    fail "status after the accept: $(status_text | grep -i signatures)"
+"$PDMOUNT" fake unverified --rekey --path "$remote/dir" "$FAKE_DIR"
+wait_for "dir refused again after its key material changed" 120 refused /dir
+expect_eacces "ls dir with other key material" ls "$area/dir"
+[[ $(id_of /dir) == "$dir_id" ]] || fail "dir's id changed"
+pd signatures list --json | python3 -I -c '
+import json, sys
+nodes = [n for n in json.load(sys.stdin) if (n.get("path") or "").endswith("/dir")]
+assert [(n["parts"], n["signer"]) for n in nodes] == [(["key"], "stranger@example.test")], nodes' ||
+    fail "dir's failure or signer changed: $(pd signatures list)"
+status_text | grep -Eq '^Signatures: 3 unverified, 2 refused \(pdmount signatures list\)$' ||
+    fail "status after the swap: $(status_text | grep -i signatures)"
+pd signatures accept "$dir_id"
+ls "$area/dir" >/dev/null || fail "ls dir after a new accept"
+expect_eq "a.txt" "$(cat "$area/a.txt")" "content a"
+
+step "a quiet key swap: a create in the accepted folder is refused, the folder refused again"
+log_mark
+mark=$(fake_change_mark)
+"$PDMOUNT" fake unverified --rekey --quiet --path "$remote/dir" "$FAKE_DIR"
+printf 'quiet\n' >"$area/dir/quiet.txt"
+if out=$(pd sync "$area/dir/quiet.txt" 2>&1); then fail "the create in dir was sent: $out"; fi
+grep -q 'refused: the signatures of the folder it is written to do not verify' <<<"$out" ||
+    fail "sync does not name the refusal: $out"
+pd queue list "$area" | grep -q 'refused: the signatures' || fail "queue list: $(pd queue list "$area")"
+! fake_changes "$mark" | grep -q ' quiet\.txt$' || fail "quiet.txt reached the drive: $(fake_changes "$mark")"
+refused /dir || fail "dir is not refused again: $(pd signatures list)"
+expect_eacces "ls dir after the quiet swap" ls "$area/dir"
+expect_log 'accept no longer covers.*key material or its signer changed since the accept' "the daemon's log"
+status_text | grep -Eq '^Signatures: 3 unverified, 2 refused \(pdmount signatures list\)$' ||
+    fail "status after the quiet swap: $(status_text | grep -i signatures)"
+# The accept alone sends the parked create again (M7.0.7c): no `queue retry`.
+out=$(pd signatures accept "$dir_id")
+grep -q '^1 change parked because of its signatures is sent again' <<<"$out" ||
+    fail "the accept does not name the retried change: $out"
+pd sync "$area/dir" || fail "sync after a new accept"
+fake_changes "$mark" | grep -q 'created-file .* quiet\.txt$' || fail "quiet.txt not uploaded: $(fake_changes "$mark")"
 
 step "once they verify again, nothing is listed and everything opens"
 unmark_all

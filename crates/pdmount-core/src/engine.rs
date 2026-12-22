@@ -414,6 +414,7 @@ mod surface;
 mod tests;
 
 pub use open::pending_changes;
-pub use signatures::CheckProgress;
+pub use signatures::{Accepted, CheckProgress};
+pub(crate) use signatures::{KeyUse, WriteRefused};
 
 use staging::remove_committed_staging;

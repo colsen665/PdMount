@@ -218,17 +218,30 @@ enum FakeCommand {
         dir: std::path::PathBuf,
     },
     /// Make one signature of a node one that does not verify, as if a
-    /// stranger had signed it (D132), or with `--clear` one that does. The
-    /// daemons see it at their next event poll.
+    /// stranger had signed it (D132), or with `--clear` one that does; or
+    /// with `--rekey` swap the node's key material, keeping its signatures'
+    /// marks and claimed signers (D146). The daemons see it at their next
+    /// event poll; a `--rekey --quiet` at their next listing of the node or
+    /// write to it (D146 amended).
     Unverified {
-        /// `name`, `key` or `content-key`.
-        #[arg(long)]
-        part: String,
+        /// `name`, `key` or `content` (a file's active revision, D144).
+        #[arg(long, required_unless_present = "rekey")]
+        part: Option<String>,
         /// The signer it claims; default: anonymous.
         #[arg(long)]
         signer: Option<String>,
         #[arg(long)]
         clear: bool,
+        /// Swap the node's key material, as a server that replaces the node
+        /// key (or a file's content key, a folder's hash key) under the
+        /// same claimed signer.
+        #[arg(long, conflicts_with_all = ["part", "signer", "clear"])]
+        rekey: bool,
+        /// With `--rekey`: send no event, so a daemon finds the swap only
+        /// at its next listing of the node or when a write that expects
+        /// the old key material is refused (D146 amended).
+        #[arg(long, requires = "rekey")]
+        quiet: bool,
         /// The node's path in My Files (`/a/b`).
         #[arg(long, conflicts_with = "photo", required_unless_present = "photo")]
         path: Option<String>,
@@ -961,12 +974,20 @@ async fn fake_command(command: FakeCommand) -> anyhow::Result<ExitCode> {
             part,
             signer,
             clear,
+            rekey,
+            quiet,
             path,
             photo,
             dir,
         } => {
-            let part = pdmount_backend::SignaturePart::parse(&part)
-                .ok_or_else(|| anyhow::anyhow!("--part is name, key or content-key"))?;
+            let part = match part {
+                Some(part) => Some(
+                    pdmount_backend::SignaturePart::parse(&part)
+                        .ok_or_else(|| anyhow::anyhow!("--part is name, key or content"))?,
+                ),
+                None if rekey => None,
+                None => anyhow::bail!("give --part or --rekey"),
+            };
             let fake = FakeBackend::open(&dir)?;
             let link = match (path, photo) {
                 (Some(path), _) => fake_resolve(&fake, &path).await?,
@@ -975,7 +996,11 @@ async fn fake_command(command: FakeCommand) -> anyhow::Result<ExitCode> {
                     .ok_or_else(|| anyhow::anyhow!("no photo named {name}"))?,
                 (None, None) => anyhow::bail!("give --path or --photo"),
             };
-            fake.set_unverified(&link, part, !clear, signer.as_deref())?;
+            match part {
+                Some(part) => fake.set_unverified(&link, part, !clear, signer.as_deref())?,
+                None if quiet => fake.rekey_quietly(&link)?,
+                None => fake.rekey(&link)?,
+            }
         }
         FakeCommand::Mkdir { path, dir } => {
             let fake = FakeBackend::open(&dir)?;

@@ -11,8 +11,8 @@
 
 use bytes::Bytes;
 use pdmount_backend::{
-    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventPage, FileMeta, LinkId, NameHash,
-    RemoteNode, Result, RevisionId, RevisionMeta, StorageInfo, UploadSource,
+    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventPage, FileMeta, KnownKeys, LinkId,
+    NameHash, RemoteNode, Result, RevisionId, RevisionMeta, StorageInfo, UploadSource,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -238,49 +238,65 @@ impl Backend for Monitored {
         )
     }
 
-    async fn upload_new(
+    async fn upload_new_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<(LinkId, RevisionId)> {
         self.allowed()?;
-        self.seen(self.inner.upload_new(parent, name, source, meta).await)
+        self.seen(
+            self.inner
+                .upload_new_with_keys(parent, name, source, meta, keys)
+                .await,
+        )
     }
 
-    async fn upload_revision(
+    async fn upload_revision_with_keys(
         &self,
         file: &LinkId,
         base: &RevisionId,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<RevisionId> {
         self.allowed()?;
-        self.seen(self.inner.upload_revision(file, base, source, meta).await)
+        self.seen(
+            self.inner
+                .upload_revision_with_keys(file, base, source, meta, keys)
+                .await,
+        )
     }
 
-    async fn create_folder(
+    async fn create_folder_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         mtime: SystemTime,
+        keys: &KnownKeys,
     ) -> Result<LinkId> {
         self.allowed()?;
-        self.seen(self.inner.create_folder(parent, name, mtime).await)
+        self.seen(
+            self.inner
+                .create_folder_with_keys(parent, name, mtime, keys)
+                .await,
+        )
     }
 
-    async fn rename(
+    async fn rename_with_keys(
         &self,
         node: &LinkId,
         new_parent: Option<&LinkId>,
         new_name: &str,
         expected: Option<&NameHash>,
+        keys: &KnownKeys,
     ) -> Result<()> {
         self.allowed()?;
         self.seen(
             self.inner
-                .rename(node, new_parent, new_name, expected)
+                .rename_with_keys(node, new_parent, new_name, expected, keys)
                 .await,
         )
     }

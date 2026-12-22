@@ -14,8 +14,8 @@ use bytes::Bytes;
 use hdrhistogram::Histogram;
 use parking_lot::Mutex;
 use pdmount_backend::{
-    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventPage, FileMeta, LinkId, NameHash,
-    RemoteNode, RevisionId, RevisionMeta, StorageInfo, UploadSource,
+    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventPage, FileMeta, KnownKeys, LinkId,
+    NameHash, RemoteNode, RevisionId, RevisionMeta, StorageInfo, UploadSource,
 };
 use std::cell::Cell;
 use std::future::Future;
@@ -437,57 +437,65 @@ impl Backend for TimedBackend {
         .await
     }
 
-    async fn upload_new(
+    async fn upload_new_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> pdmount_backend::Result<(LinkId, RevisionId)> {
         self.timed(
             Op::BackendUploadNew,
-            self.inner.upload_new(parent, name, source, meta),
+            self.inner
+                .upload_new_with_keys(parent, name, source, meta, keys),
         )
         .await
     }
 
-    async fn upload_revision(
+    async fn upload_revision_with_keys(
         &self,
         file: &LinkId,
         base: &RevisionId,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> pdmount_backend::Result<RevisionId> {
         self.timed(
             Op::BackendUploadRevision,
-            self.inner.upload_revision(file, base, source, meta),
+            self.inner
+                .upload_revision_with_keys(file, base, source, meta, keys),
         )
         .await
     }
 
-    async fn create_folder(
+    async fn create_folder_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         mtime: SystemTime,
+        keys: &KnownKeys,
     ) -> pdmount_backend::Result<LinkId> {
         self.timed(
             Op::BackendCreateFolder,
-            self.inner.create_folder(parent, name, mtime),
+            self.inner
+                .create_folder_with_keys(parent, name, mtime, keys),
         )
         .await
     }
 
-    async fn rename(
+    async fn rename_with_keys(
         &self,
         node: &LinkId,
         new_parent: Option<&LinkId>,
         new_name: &str,
         expected: Option<&NameHash>,
+        keys: &KnownKeys,
     ) -> pdmount_backend::Result<()> {
         self.timed(
             Op::BackendRename,
-            self.inner.rename(node, new_parent, new_name, expected),
+            self.inner
+                .rename_with_keys(node, new_parent, new_name, expected, keys),
         )
         .await
     }

@@ -51,10 +51,15 @@ impl Tree {
         }
     }
 
-    async fn accept(&self, id: &str) -> Result<Option<FoundView>, CoreError> {
+    /// The node accepted, and how many parked writes it refused were
+    /// retried (Photos writes nothing).
+    async fn accept(&self, id: &str) -> Result<Option<(FoundView, u64)>, CoreError> {
         match self {
-            Self::Engine(engine) => engine.signature_accept(id).await,
-            Self::Photos(photos) => photos.signature_accept(id).await,
+            Self::Engine(engine) => Ok(engine
+                .signature_accept(id)
+                .await?
+                .map(|accepted| (accepted.node, accepted.retried as u64))),
+            Self::Photos(photos) => Ok(photos.signature_accept(id).await?.map(|node| (node, 0))),
         }
     }
 
@@ -106,7 +111,7 @@ pub async fn list_reply(engine: &Arc<Engine>, roots: Option<&crate::roots::Roots
 }
 
 /// The daemon's answer to `SignaturesAccept`: the one node of all trees
-/// with the id.
+/// with the id, and the parked writes it refused, retried.
 pub async fn accept_reply(
     engine: &Arc<Engine>,
     roots: Option<&crate::roots::Roots>,
@@ -136,12 +141,13 @@ pub async fn accept_reply(
         return control::failed("the node's tree is gone");
     };
     match tree.accept(id).await {
-        Ok(Some(node)) => control::ok(SignatureAcceptReply {
+        Ok(Some((node, retried))) => control::ok(SignatureAcceptReply {
             node: SignatureReply {
                 root,
                 mode: tree.mode().as_str().to_owned(),
                 node,
             },
+            retried,
         }),
         Ok(None) => control::failed(format!("the node {id} verifies now or is gone")),
         Err(error) => control::failed(error),
@@ -263,7 +269,20 @@ pub async fn accept(paths: &ProfilePaths, id: String) -> anyhow::Result<ExitCode
     println!(
         "It is handled as verified on this device while its signatures stay as they are; a change asks again."
     );
+    if let Some(line) = retried_line(reply.retried) {
+        println!("{line}");
+    }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The line of `accept` for the parked writes it retried; `None` for none.
+fn retried_line(retried: u64) -> Option<String> {
+    let changes = match retried {
+        0 => return None,
+        1 => "1 change parked because of its signatures is".to_owned(),
+        n => format!("{n} changes parked because of its signatures are"),
+    };
+    Some(format!("{changes} sent again; see `pdmount queue list`."))
 }
 
 /// `pdmount signatures check [<path>]`: starts the check in the daemon and
@@ -411,20 +430,23 @@ fn format_list(nodes: &[SignatureReply]) -> String {
     out
 }
 
-/// The notification for `count` newly found nodes: the count and the
-/// command, never names (they are unverified remote text, D132). The
-/// summary is plain text; the body may be read as markup.
+/// The notification for `count` nodes newly found, or no longer covered
+/// by their accept (D146 amended): the count and the command, never names
+/// (they are unverified remote text, D132). The summary is plain text; the
+/// body may be read as markup.
 pub fn notification(tree: Option<&str>, count: u32) -> (String, String) {
     let place = tree.map_or_else(String::new, |name| {
         format!(" in {}", crate::notify::clean_name(name))
     });
     let summary = format!("PdMount: unverified signatures{place}");
     let body = if count == 1 {
-        "1 newly found file or folder whose signatures do not verify; see `pdmount signatures list`"
+        "1 file or folder newly found with signatures that do not verify, or no longer covered by \
+         its accept; see `pdmount signatures list`"
             .to_owned()
     } else {
         format!(
-            "{count} newly found files or folders whose signatures do not verify; see `pdmount signatures list`"
+            "{count} files or folders newly found with signatures that do not verify, or no longer \
+             covered by their accept; see `pdmount signatures list`"
         )
     };
     (summary, body)
@@ -482,12 +504,17 @@ mod tests {
         assert_eq!(summary, "PdMount: unverified signatures");
         assert_eq!(
             body,
-            "1 newly found file or folder whose signatures do not verify; see `pdmount signatures list`"
+            "1 file or folder newly found with signatures that do not verify, or no longer covered \
+             by its accept; see `pdmount signatures list`"
         );
         let (summary, body) = notification(Some("Team\u{1b}[31m"), 3);
         assert!(!summary.contains('\u{1b}'), "{summary}");
         assert!(summary.starts_with("PdMount: unverified signatures in Team"));
-        assert!(body.starts_with("3 newly found files or folders"), "{body}");
+        assert_eq!(
+            body,
+            "3 files or folders newly found with signatures that do not verify, or no longer \
+             covered by their accept; see `pdmount signatures list`"
+        );
         // The share's name is cleaned by the rule of every notification
         // (`notify::clean_name`, M6.5 V-2).
         let (summary, _) = notification(Some("Q3\u{202e}txt.exe\u{2028}x"), 2);
@@ -538,12 +565,25 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("  first seen: 2026-10-22\n"), "{text}");
-        let text = format_list(&[node(&["content key"], true, false)]);
+        let text = format_list(&[node(&["content"], true, false)]);
         assert!(
             text.starts_with("0a1b2c3d  accepted  /docs/a?.txt\n"),
             "{text}"
         );
         assert_eq!(format_list(&[]), "no nodes with unverified signatures");
+        assert_eq!(retried_line(0), None);
+        assert_eq!(
+            retried_line(1).as_deref(),
+            Some(
+                "1 change parked because of its signatures is sent again; see `pdmount queue list`."
+            )
+        );
+        assert_eq!(
+            retried_line(2).as_deref(),
+            Some(
+                "2 changes parked because of its signatures are sent again; see `pdmount queue list`."
+            )
+        );
         assert_eq!(status_line(0, 0), None);
         assert_eq!(
             status_line(2, 1).as_deref(),

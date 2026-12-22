@@ -297,6 +297,8 @@ the whole plaintext before the write (`:92`). The largest block the storage acce
 
 Proposed action: Known gaps; fix in M7 (a `Content-Length` and chunked limit in `download_verified`).
 
+Status (2026-12-15): fixed in M7.0.5 (an 8 MiB cap on a block's or thumbnail's encrypted body, P2) and M7.0.7a (a storage error's body bounded at 64 KiB, P2), D145.
+
 ## V-12: The marker cap's order after a start (C4-2)
 
 CONFIRMED, Low. The sort key is "not in `previous`", then the UUID (`crates/pdmount-core/src/engine/marker.rs:621-628`);

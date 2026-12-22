@@ -5,6 +5,38 @@
 use super::*;
 use crate::config::SignatureMode;
 use crate::signatures::{CheckCounts, FoundView};
+use pdmount_backend::{BackendError, KnownKeys, SignaturePart};
+
+/// What a write does with a node's keys (D132, D146 amended).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyUse {
+    /// It creates in or moves into the folder: what it writes is encrypted
+    /// to the folder's key and hash key, which must verify.
+    Into,
+    /// It changes the node itself (a rename, a move, a revision): every
+    /// part must verify, as for a change made here (D132).
+    Itself,
+}
+
+/// A write the tree refuses (D132): a node it uses does not verify, in
+/// `refuse` mode, and no accept covers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WriteRefused {
+    /// The reason, for the journal.
+    pub reason: String,
+    /// The node that refuses it: an accept of it retries the parked entry
+    /// (D146 amended, M7.0.7c).
+    pub link: LinkId,
+}
+
+/// What `pdmount signatures accept <id>` did in a tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Accepted {
+    /// The node as `pdmount signatures list` shows it now.
+    pub node: FoundView,
+    /// Parked entries whose write the node refused, retried now.
+    pub retried: usize,
+}
 
 /// The counts of a running `signatures check`, read while it runs.
 #[derive(Debug, Default)]
@@ -108,6 +140,145 @@ impl Engine {
         Ok(())
     }
 
+    /// The key material the tree knows of the nodes `uses` names, as a
+    /// write expects it (D146 amended).
+    pub(crate) fn known_keys(&self, uses: &[(LinkId, KeyUse)]) -> KnownKeys {
+        let tree = self.tree.read();
+        let mut keys = KnownKeys::none();
+        for (link, _) in uses {
+            let key_material = tree
+                .by_link(link)
+                .and_then(|ino| tree.get(ino))
+                .and_then(|node| node.remote.as_ref())
+                .filter(|remote| &remote.link == link)
+                .and_then(|remote| remote.key_material.as_ref());
+            keys.insert(link, key_material);
+        }
+        keys
+    }
+
+    /// Whether the tree refuses a write that uses the nodes of `uses` as
+    /// they say: the refusal of a change made here (D132), asked again
+    /// when the write runs, since a node can be refused after the change
+    /// was queued.
+    pub(crate) fn write_refusal(&self, uses: &[(LinkId, KeyUse)]) -> Option<WriteRefused> {
+        if self.signatures.mode() != SignatureMode::Refuse || self.signatures.count() == 0 {
+            return None;
+        }
+        let tree = self.tree.read();
+        uses.iter().find_map(|(link, usage)| {
+            let ino = tree.by_link(link)?;
+            let remote = tree.get(ino)?.remote.as_ref()?;
+            let unverified = remote.unverified.as_ref().filter(|unverified| {
+                *usage == KeyUse::Itself || unverified.has(SignaturePart::Key)
+            });
+            self.signatures.refuses(link, unverified).then(|| {
+                let what = match usage {
+                    KeyUse::Into => "the folder it is written to",
+                    KeyUse::Itself => "the node",
+                };
+                tracing::debug!(ino, %link, "a write refused: its signatures do not verify (D132)");
+                WriteRefused {
+                    reason: format!(
+                        "refused: the signatures of {what} do not verify; see `pdmount signatures list`"
+                    ),
+                    link: link.clone(),
+                }
+            })
+        })
+    }
+
+    /// Runs `write` with the key material the tree knows of the nodes of
+    /// `uses` (D146 amended). A write the tree refuses is not sent
+    /// ([`WriteRefused`]). When the backend finds a node's key material
+    /// changed, nothing was sent: the node as the backend decoded it again
+    /// gives the tree its key material and signatures (and the signatures
+    /// table, through its row), and the write is refused if the node now
+    /// is, or else sent once more with the new key material. A second
+    /// change, or one whose node could not be read again, is returned as
+    /// the backend's error.
+    pub(crate) async fn keyed_write<T, F, Fut>(
+        &self,
+        uses: &[(LinkId, KeyUse)],
+        mut write: F,
+    ) -> std::result::Result<pdmount_backend::Result<T>, WriteRefused>
+    where
+        F: FnMut(KnownKeys) -> Fut,
+        Fut: std::future::Future<Output = pdmount_backend::Result<T>>,
+    {
+        let mut retried = false;
+        loop {
+            if let Some(refused) = self.write_refusal(uses) {
+                return Err(refused);
+            }
+            let result = write(self.known_keys(uses)).await;
+            let fresh = match &result {
+                Err(BackendError::KeyMaterialChanged { fresh, .. }) => fresh.clone(),
+                _ => return Ok(result),
+            };
+            if let Some(fresh) = &fresh {
+                self.adopt_key_state(fresh);
+            }
+            if fresh.is_none() || retried {
+                return match self.write_refusal(uses) {
+                    Some(refused) => Err(refused),
+                    None => Ok(result),
+                };
+            }
+            retried = true;
+        }
+    }
+
+    /// Retries the entries parked because `link` refused their write, as
+    /// `queue retry` does, and lifts the EACCES their refusal left for the
+    /// file's next `close` or `fsync` (D146 amended, user 2026-12-15):
+    /// the refusal it reported no longer holds. Cleared before the retry,
+    /// so a step refused again sets it anew. Returns how many.
+    pub(crate) fn retry_refused_by(&self, link: &LinkId) -> usize {
+        let refused = self.journal.refused_by(link);
+        if refused.is_empty() {
+            return 0;
+        }
+        let lifted: Vec<Ino> = {
+            let mut tree = self.tree.write();
+            refused
+                .iter()
+                .copied()
+                .filter(|&ino| {
+                    tree.get_mut(ino)
+                        .filter(|node| node.deferred_error == Some(nix::libc::EACCES))
+                        .map(|node| node.deferred_error = None)
+                        .is_some()
+                })
+                .collect()
+        };
+        if !lifted.is_empty() {
+            self.persist(&lifted);
+        }
+        self.journal.retry(&refused);
+        refused.len()
+    }
+
+    /// Takes over the key material and the signatures of `fresh`, a node
+    /// the backend decoded again (D146 amended), as of now: a listing
+    /// fetched before leaves them alone.
+    fn adopt_key_state(&self, fresh: &RemoteNode) {
+        let changed = {
+            let stamp = self.stamp();
+            let mut tree = self.tree.write();
+            let ino = tree.by_link(&fresh.link_id);
+            ino.filter(|&ino| tree.set_key_state(ino, fresh))
+                .inspect(|&ino| {
+                    if let Some(node) = tree.get_mut(ino) {
+                        node.remote_stamp = node.remote_stamp.max(stamp);
+                    }
+                })
+        };
+        if let Some(ino) = changed {
+            self.persist(&[ino]);
+        }
+    }
+
     /// [`Engine::ensure_verified`] for `name` in `parent`, if it exists.
     pub(super) fn ensure_child_verified(&self, parent: Ino, name: &str) -> Result<()> {
         let child = self.tree.read().child(parent, name)?;
@@ -141,8 +312,10 @@ impl Engine {
 
     /// `pdmount signatures accept <id>`: the node is handled as verified on
     /// this device while its failures stay covered by the ones accepted
-    /// now. `None` when no node of this tree has the id.
-    pub async fn signature_accept(&self, id: &str) -> Result<Option<FoundView>> {
+    /// now, and the parked entries whose write it refused are retried, as
+    /// `queue retry` would (D146 amended, M7.0.7c). `None` when no node of
+    /// this tree has the id.
+    pub async fn signature_accept(&self, id: &str) -> Result<Option<Accepted>> {
         let links = self.signatures.links_of(id);
         let link = match links.as_slice() {
             [] => return Ok(None),
@@ -174,16 +347,21 @@ impl Engine {
             })
             .await?;
         self.signatures.set_accepted(&link, &digest);
+        // After the accept: a step refused before it parks with the link
+        // and looks again (`step_refused`), so none is left behind.
+        let retried = self.retry_refused_by(&link);
         tracing::info!(
             ino,
             id,
+            retried,
             "a node whose signatures do not verify was accepted"
         );
         Ok(self
             .signatures_list()
             .await?
             .into_iter()
-            .find(|view| view.link == link.0))
+            .find(|view| view.link == link.0)
+            .map(|node| Accepted { node, retried }))
     }
 
     /// `pdmount signatures check [<path>]`: lists every folder under

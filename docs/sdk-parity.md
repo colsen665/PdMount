@@ -1,7 +1,9 @@
 # Parity with the official SDK
 
 A read-only check of the SDK fork and PdMount against the newest official Proton Drive SDK (M6.0.2, D099), done on
-2026-11-18. The fixes are picked by the user in M6.0.4, after M6.0.5's recommendation.
+2026-11-18. The fixes are picked by the user in M6.0.4, after M6.0.5's recommendation. Upstream's changes since, and
+the hashes its history rewrites changed, are at the end: "Follow-up to `js/v0.24.0`" (M7.0.1) and "Follow-up to
+`cs/v0.34.0`" (M7.0.3).
 
 | Item | Value |
 |---|---|
@@ -161,7 +163,8 @@ The crypto-related commits:
 - `3b8d4428` adds the invitee's acceptance signature check (F3), with the existing signing contexts.
 - `05c91159` builds the Kotlin client without the legacy Core; no change to the Drive crypto.
 
-Q5 therefore stays as it is: watch `cs/README.md` and the changelogs (M7).
+Q5 therefore stays as it is: watch `cs/README.md` and the changelogs (M7). Later hints: M7.0.1's U5, and M7.0.3's
+hybrid folder keys ("Follow-up to `cs/v0.34.0`", Q5).
 
 ## Proposed patches
 
@@ -190,3 +193,154 @@ PdMount changes without a patch: R6 (refresh the block map's URLs on an expired 
 (decide a refused rename by a fresh read, not by the message), E1 (jitter on every wait), E2 (the volume in use goes back
 to 10 min when quiet), F1 (own types for `v2/sharedwithme`), A3 (keys past the cache after a failure), F3's labels from
 `shared_by`, F11 (the probe's comment), and E3's wording in DESIGN §9.2.
+
+## Follow-up to `js/v0.24.0` (M7.0.1, 2026-11-21)
+
+A read-only check of the official SDK's changes after `cs/v0.33.0` against the fork and PdMount. The fixes are picked by
+the user afterwards.
+
+| Item | Value |
+|---|---|
+| Official SDK | `js/v0.24.0` = `39933bb1` (2026-11-19), the newest tag and upstream `main`; it contains `cs/v0.33.1` = `459c04bd` (2026-11-18). History is linear: `js/v0.23.0` < `cs/v0.33.0` < `cs/v0.33.1` < `js/v0.24.0` |
+| Range read | `cs/v0.33.0..js/v0.24.0`: 14 commits, 53 files (two thirds of the lines are lock files and translations) |
+| Fork | `pdmount-0.5` = `19cc34d` (P1–P30), base unchanged: the community SDK has no release after 0.5.1 (crates.io, 2026-11-21) |
+| PdMount | `master` = `a66041b` (v0.6.0) |
+
+Citations in this section: `cs/…:line` at `js/v0.24.0`; the fork as `fork <file>:line` at `19cc34d`; PdMount as
+`crates/…:line` at `a66041b`.
+
+### Upstream rewrote its history
+
+Between M6.0.2 (2026-11-18) and this check, upstream rewrote every commit after `d2ffde20` (2026-07-21) to add
+`client/js/bun.lock`, and moved its tags. Each rewritten commit has the same patch, date and subject as before; the
+trees differ only by that file. `cs/v0.33.0` is now `c92dbbd1` (was `05c91159`), with the same 28 commits after
+`js/v0.23.0` as before. So every `cs/…:line` citation of M6.0.2 still holds; only commit hashes changed. The reference
+checkout keeps the old tag targets under `refs/pre-rewrite-tags/`. Old hashes cited in the repository, and the two named
+below:
+
+| Old | New | What |
+|---|---|---|
+| `05c91159` | `c92dbbd1` | `cs/v0.33.0` |
+| `8a44654a` | `2db7afc7` | `js/v0.23.0` (upstream 0.5's official baseline) |
+| `28ac9cdc` | `007c9d1c` | `js/v0.22.2` |
+| `e6a661f5` | `d0e30c6d` | `js/v0.21.0` (the dated records' `cs/`) |
+| `52b42079` | `6737b662` | `@protontech/crypto` 2.2.0 (§8) |
+| `e3d029d2` | `9d38b79c` | C# crypto packages (§8) |
+| `3b8d4428` | `40b64798` | membership `acceptedBy` (F3, P24) |
+| `271f64e4` | `36cd76df` | C# `ModificationTime` with its offset (W7) |
+| `95601700` | `50a4648b` | all invitations before the error (F10) |
+| `42e554ad` | `48f82555` | JS: close file handles when an upload stops early (U6) |
+| `e7f6e69c` | `462fa244` | C#: dispose the transfer buffer of an upload's final empty read (U6) |
+
+The M7.0.1 plan's leads came from the new history: `36cd76df`, `40b64798`, `48f82555` and `50a4648b` are in
+`cs/v0.33.0` already; the first two and the last are M6.0.2's W7, F3 and F10, unchanged since. `48f82555` was not in
+M6.0.2's report; it is U6 below.
+
+### Changes
+
+`cs/v0.33.1`'s changelog lists two Swift bindings; `client/js/CHANGELOG.md` has no `js/v0.24.0` entry (its last is
+`js/v0.23.0`). The code changes that touch areas of this report are all in `0f0ae7d9`, `5ee47d5c` and `0d9bbb98`.
+
+| # | Commit | Official behaviour | Fork | PdMount | Status | Severity | Proposed action |
+|---|---|---|---|---|---|---|---|
+| U1 | `5ee47d5c` | **A scope removed while its poll runs:** the `EventScheduler` used to set the next timer when the callback finished, so a scope removed (or removed and added again) during its poll went on polling, or polled twice. Now the timer is set only if the scope is still the same object (`cs/client/js/src/internal/events/eventScheduler.ts:96-103`) | upstream's scheduler has no such race: `remove_scope` drops the scope's channel and its loop ends after the running callback; adding the scope again starts a new loop (fork `event_scheduler.rs:140-144`, `:146-170`). PdMount does not use it | the poller of a volume is aborted when its last tree is removed, and a volume added again gets a new poller (`crates/pdmount-core/src/poller.rs:546-566`); a pass that is running skips trees retired meanwhile (`:359-365`) | same | — | none |
+| U2 | `0d9bbb98` | **No block tokens in logs:** the log prefixes of block and thumbnail uploads and of thumbnail downloads no longer carry the storage token (`cs/client/js/src/internal/upload/streamUploader.ts:434`, `:495`; `download/thumbnailDownloader.ts:213`) | no log carries a token: P16 removed the thumbnail block list, the thumbnail download logs the token's length (fork `client.rs:748-752`); tokens go in the `pm-storage-token` header only (fork `api/storage.rs:145`, `:222`; the bare URL has none, `docs/sdk-patches.md` P2). But the five types that hold a token derive `Debug` with it: `BlockDto`, `BlockUploadTarget`, `BlockUploadUrl`, `ThumbnailBlock`, `BlockMapEntry` (fork `api/block.rs:32-49`, `:102-115`; `api/file/thumbnail.rs:5-14`; `node/file/block_map.rs:24-31`) | its own `BlockTarget` has no `Debug` (`crates/pdmount-backend/src/proton.rs:54-59`); the parity probe prints a token's length and part count only (`crates/pdmount/src/probe_parity.rs:1033-1035`) | same | Low | **P16 amended** (optional): a `Debug` that prints the token as its length on those five types, so a later `{:?}` in the fork or PdMount cannot log it; done in M7.0.2 |
+| U3 | `0f0ae7d9` | **A revision without extended attributes:** JS returns the claimed signer as the content author without fetching keys and without error; before, a failed key fetch for the signer made the content author an error (`cs/client/js/src/internal/nodes/cryptoService.ts:581-599`). C# unchanged | the content author on a node comes from the content key's check against the node's author (fork `node/mod.rs:2310-2314`, `node/crypto.rs:228-236`), not from the XAttr; a missing XAttr is skipped (`node/revision.rs:319-325`) and not reported to telemetry (`telemetry.rs:279-281`). The signer's keys are still fetched (`node/crypto.rs:220-226`, cached 30 min by P17); a failed fetch shows only when the content key check fails (`node/authorship.rs:87-90`) | D132 counts a node as unverified by its name, node key and content key results only (`crates/pdmount-backend/src/proton.rs:910-923`), so such a revision is not refused; its size comes from the block sizes or the listing (P4) | same | — | none: the extra key fetch is one cached lookup per signer |
+| U4 | `0f0ae7d9` | **Seekable streams do not check the author:** the JS `getSeekableStream` now documents that it verifies neither integrity nor the content author, since the manifest signature needs every block (`cs/client/js/src/interface/download.ts:36-38`; `download/fileDownloader.ts:64-65`) | P17 verifies the manifest of a block map before a block is given | reads go through the block map: the manifest is verified before the first byte (D135) | same (stricter) | — | none |
+| U5 | `0f0ae7d9` | **Q5, first mention in code of "Crypto V2":** "The upcoming Crypto V2 model will close this gap by having a signature of a hash of the manifest which can be checked ahead of time to establish authenticity, following which any hash mismatch is an integrity error" (`cs/client/js/src/internal/nodes/cryptoService.ts:584-590`). No date; `README.md` and the changelogs are unchanged (`cs/README.md:23-28`: "end of 2026/early 2027") | — | under V1 a first read lists every block page to check the manifest (D135); a signed manifest hash would make that one check | — | — | none now; recorded in Q5 |
+| U6 | `48f82555`, `462fa244` (both in `cs/v0.33.0`) | JS cancels an upload's source stream that was not read to the end, so the file handle is closed at once; C# disposes the buffer of an upload's last, empty read | the upload takes the source as an owned `Box<dyn AsyncRead>` (fork `node/file/upload.rs:197-199`); dropping the upload drops it | passes an owned reader of the staged file (`crates/pdmount-backend/src/proton.rs:1354-1393`) | not applicable | — | none: Rust closes the file when the reader is dropped |
+| U7 | `1a2e90d4`, `459c04bd`, `bab36f8f`, `35d64278`, `6fecdf8a`, `908d5bc9`, `ddf05108` | Swift bindings of existing C# calls (`EnumerateNodesAsync`, the Photos album calls), a CI rewrite, package mirrors, lock files and SBOMs, Kotlin build changes; no change to requests, limits or the service rules | — | — | not applicable | — | none |
+
+### Summary
+
+7 findings: 4 same (U1–U4), 2 not applicable (U6, U7), 1 note (U5). None is High or Medium: nothing changes
+correctness, data written for other clients, or the service rules. The one proposed change is U2's optional P16
+amendment (Low). Q5 gains a first technical hint (U5) but no date.
+
+## Follow-up to `cs/v0.34.0` (M7.0.3, 2026-12-05)
+
+A read-only check of the official SDK's changes after `js/v0.24.0` against the fork and PdMount. The fixes are picked by
+the user afterwards.
+
+| Item | Value |
+|---|---|
+| Official SDK | `cs/v0.34.0` = `f62d6433` (2026-12-02), the newest tag and upstream `main`; it contains `js/v0.25.0` = `79263436` (2026-11-30). History is linear: `js/v0.24.0` < `js/v0.25.0` < `cs/v0.34.0` |
+| Range read | `js/v0.24.0..cs/v0.34.0`: 31 commits (18 up to `js/v0.25.0`, 13 after), 253 files; most lines are the C# crypto refactor `79263436`, the OpenAPI schema, lock files and translations |
+| Fork | `pdmount-0.5` = `05bece0` (P1–P30), base unchanged: the community SDK has no release after 0.5.1 (`proton-sdk-rs2` and `proton-drive-sdk`, crates.io, 2026-12-05) |
+| PdMount | `master` = `9d5d24b` |
+
+Citations in this section: `cs/…:line` at `cs/v0.34.0`; the fork as `fork <file>:line` at `05bece0`, under
+`crates/proton-drive-sdk/src/`; PdMount as `crates/…:line` at `9d5d24b`.
+
+### Upstream rewrote its history again
+
+Between M7.0.1 (2026-11-21) and this check, upstream rewrote every commit after `711322f1` (2025-07-07), 1033 commits,
+and moved 186 tags. The trees differ only by the removed `.eslintrc.js` files (ESLint's flat config, `47f78801`);
+authors and dates are the same, and 18 translation commits differ in their subject, which names a hash. Only
+`js/v0.0.4`–`js/v0.0.10` kept their targets. The reference checkout keeps the targets before this rewrite under
+`refs/pre-rewrite-tags/2026-12-05/`, those before the first under `refs/pre-rewrite-tags/`. Hashes cited in the
+repository, as M7.0.1 wrote them, and the tags:
+
+| Old | New | What |
+|---|---|---|
+| `39933bb1` | `b2c4de3d` | `js/v0.24.0` |
+| `459c04bd` | `c8093805` | `cs/v0.33.1` |
+| `c92dbbd1` | `366cccbb` | `cs/v0.33.0` (M6.0.2's base) |
+| `2db7afc7` | `68d65b3d` | `js/v0.23.0` (upstream 0.5's official baseline) |
+| `007c9d1c` | `bc5de6db` | `js/v0.22.2` |
+| `d0e30c6d` | `0ce43f7c` | `js/v0.21.0` (the dated records' `cs/`) |
+| `d2ffde20` | `4b5ba942` | listing nodes shared by the user (the first rewrite's base) |
+| `6737b662` | `5b0b029e` | `@protontech/crypto` 2.2.0 (§8) |
+| `9d38b79c` | `e87bf408` | C# crypto packages (§8) |
+| `40b64798` | `ac7a7b76` | membership `acceptedBy` (F3, P24) |
+| `36cd76df` | `3f92007b` | C# `ModificationTime` with its offset (W7) |
+| `50a4648b` | `3f3fac30` | all invitations before the error (F10) |
+| `48f82555` | `588778f9` | JS: close file handles when an upload stops early (U6) |
+| `462fa244` | `66bc1f99` | C#: dispose the transfer buffer of an upload's final empty read (U6) |
+| `5ee47d5c` | `aea3cf5f` | U1 |
+| `0d9bbb98` | `837496f6` | U2, P16 |
+| `0f0ae7d9` | `120b2a26` | U3–U5 |
+| `1a2e90d4`, `bab36f8f`, `35d64278`, `6fecdf8a`, `908d5bc9`, `ddf05108` | `1b67228a`, `021bd98f`, `3ed3445d`, `43806408`, `745b7924`, `19decd39` | U7 |
+
+A hash from before the first rewrite (M6.0.2, `docs/sdk-patches.md`) maps through M7.0.1's table, then this one. The
+`cs/…:line` citations of M6.0.2 and M7.0.1 still hold at their own tags. Many C# ones are elsewhere at `cs/v0.34.0`:
+`79263436` moved the Drive cryptography into `Cryptography/Implementation/`, and W1, R5, R8, A4, A5 and A6 cite files
+it moved or removed. Their current places are in `docs/sdk-patches.md` (P2, P20, P25, P27, P28) and below.
+
+### Changes
+
+`client/js/CHANGELOG.md` gains `js/v0.25.0` ("Filter invitations by node") and a late `js/v0.24.0` entry;
+`client/cs/CHANGELOG.md` has no `cs/v0.34.0` entry (its last is `cs/v0.33.1`). `README.md` is unchanged, Q5's
+`cs/README.md:23-28` included. The code changes that touch areas of this report are in `79263436` (C#: "put the Drive
+cryptography behind one internal interface", 176 files) and `f27cc5ac` (the JS OpenAPI schema).
+
+| # | Commit | Official behaviour | Fork | PdMount | Status | Severity | Proposed action |
+|---|---|---|---|---|---|---|---|
+| U8 | `79263436` | **Extended-attribute signatures count:** C# now takes a file's content author from the check of its revision's extended attributes against the revision signer, and the claimed signer when there are none; the content key's signature goes into the key author; a folder's extended attributes are decrypted and their signature goes into the key author too (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/NodeCryptography.cs:15-36`, `:59-85`, `:227-245`). Before, C# ignored that signature and the content author was the content key's check (`DtoToMetadataConverter.cs:230-232` at `js/v0.24.0`). JS has done this since `js/v0.21.0` at least (`cs/client/js/src/internal/nodes/cryptoService.ts:262-282`, `:600-632`), so both SDKs now agree | the content author is the content key's check (fork `node/mod.rs:2310-2314`); a failed check of a revision's or a folder's extended attributes is only logged, and the claimed values are used (fork `node/revision.rs:293-315`, `node/folder.rs:363-398`) | D132 counts a node as unverified by its name, key and content key results (`crates/pdmount-backend/src/proton.rs:902-924`), so extended attributes whose signature fails are neither refused nor listed; the mtime it serves comes from them (`:966-969`, `:996-1001`) | differs | Medium | **P27 amended:** as both SDKs, a failed check of a file's extended attributes in `content_author`, of a folder's in `author`, and the content key's in `author`. Not High: the content is still checked against the manifest (P17); what a forger could change unseen is metadata (mtime, size, SHA-1). D132 would then refuse such nodes in My Files and Photos: the user decides |
+| U9 | `f27cc5ac` | **Thumbnails by revision:** a new `POST /drive/volumes/{volumeID}/revisions/thumbnails` takes revision ids and a type, at most 150; the `POST …/thumbnails` by thumbnail id is deprecated (`driveTypes.ts:3140-3178`). Both SDKs still use the old one (`cs/client/cs/src/Proton.Drive.Sdk/Api/Files/FilesApiClient.cs:111`; `cs/client/js/src/internal/download/apiService.ts:126`) | the old one (fork `api/file.rs:596-598`) | Photos thumbnails through it (`crates/pdmount-backend/src/proton.rs:2221-2259`) | same | Low | none now; port when an SDK moves (would be a patch then) |
+| U10 | `f27cc5ac` | **Membership signatures nullable:** the schema makes `InviterSharePassphraseKeyPacketSignature` and `InviteeSharePassphraseSessionKeySignature` of a membership optional and nullable (`cs/client/js/src/internal/apiService/driveTypes.ts:4872-4874`; a share's were already, `:6551-6552`). JS fails the inviter's check when it is missing, without fetching keys (`cs/client/js/src/internal/nodes/cryptoService.ts:430-436`) | both are `Option` (fork `api/share.rs:778-784`); a missing inviter signature gives a degraded inviter author, after the inviter's keys are fetched (fork `node/mod.rs:2389-2425`); a missing acceptance signature reads as not loaded (`:2440-2459`) | membership only in the probes (`crates/pdmount/src/probe_parity.rs:1318-1377`) | same | — | none |
+| U11 | `79263436` | **C# verifies the share passphrase:** against the share creator's keys, with the address keys as stand-in; a failure is reported once per share and client (`verificationError`, `ShareKey`) and never refuses (`cs/client/cs/src/Proton.Drive.Sdk/Shares/ShareOperations.cs:53-75`; `Cryptography/Implementation/ShareCryptography.cs:9-59`; `Shares/ShareVerificationReporter.cs:22-39`). One more key fetch per share not in the cache | verifies against the creator's keys and reports, never refuses (fork `share_ops.rs:109-165`) | — | same | — | none; M6.0.2's A5 ("C# does not verify") no longer holds |
+| U12 | `79263436` | **Other read checks:** a detached signature that cannot be read leaves the data decrypted with a verification error, where before the passphrase failed (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/AuthorVerification.cs:53-76`); a link without a parent signed anonymously is decrypted without a check (`LinkDecryption.cs:16-53`, `:100-108`); a missing inviter key is told from an unreadable signature (`NodeCryptography.cs:263-296`); a manifest failure carries a reason, and a key fetch that fails is `VerificationKeysUnavailable`, not an exception (`RevisionCryptography.cs:186-229`; `Nodes/Download/RevisionReader.cs:33-58`) | an unreadable detached signature is a verification result, not an error (`proton-rpgp` 0.3.1 `verify.rs:165-196`, used by fork `node/crypto.rs:513-538`); a root is not checked against a parent key (P27); P17 makes a manifest failure a typed integrity error | — | same | — | none |
+| U13 | `79263436` | **Data written by C#:** names are encrypted as bytes, not text (`Cryptography/Implementation/NameEncryption.cs:12-19`; before `EncryptAndSignText`, `Nodes/NodeOperations.cs:438` at `js/v0.24.0`), as JS does (`cs/client/js/src/crypto/driveCrypto.ts:469-476`); a new root's hash key is signed with the root folder key, not the address key (`RootShareCreation.cs:56-62`); the 128 KiB AEAD chunk is passed per call instead of set process-wide (`Cryptography/DriveCryptography.cs:16`; before `ProtonDriveClient.cs:85` at `js/v0.24.0`); a move fetches the signing key per node, and a failure fails that node only (`Nodes/Move/NodeMoveOperation.cs:272-285`). Readers verify a hash key against the node key and the author's keys, so both root forms verify | names as bytes (fork `node/crypto.rs:67-88`); creates no volume or device root | — | same | — | none |
+| U14 | `79263436` | **Errors and caching:** armored values decode when used, so one malformed value fails its node, not the batch; cancellation of a key fetch propagates (`Account/AccountKeyProvider.cs:61`); more decryption telemetry (node key failures); the secret cache format is unchanged | armored messages and signatures are strings until used (fork `pgp.rs:109-150`) | — | same | — | none |
+| U15 | `91259631` | **CLI `--preserve=timestamps`:** a downloaded file gets the revision's claimed mtime, else its creation time (`cs/cli/src/commands/fileSystem/preserveTimestamps.ts:43-45`) | — | the same order for files and folders (`crates/pdmount-backend/src/proton.rs:966-969`, `:996-1001`) | same | — | none |
+| U16 | `f27cc5ac`, `d1f047a0`, `79263436` | **Crypto V2, more hints:** a new `POST /drive/v3/volumes/{volumeID}/links/hybrid-keys` "turns existing V1 folders into hybrid ones by setting their hybrid folder key, which allows them to hold children of both crypto versions", a "V2 symmetric node key encrypted and signed with the V1 node key", set once per folder (`driveTypes.ts:994-1008`, `:5073-5080`, `:9936-9956`); search blob keys differ "for crypto V1 and Hybrid nodes" and "for crypto V2 and migrated nodes" (`:6450-6456`). C# copies JS's Crypto V2 comment (U5; `NodeCryptography.cs:65-72`). `d1f047a0` renames the path of a "Drive crypto library" to `incubating/crypto/proton-drive-crypto` (`cs/client/js/tasks/search/search-bindings.mjs`); that crate is not in the public tree. No SDK calls the new endpoint; no date | V1 only | V1 only | — | — | none now; see Q5 below |
+| U17 | `44223a05`, `1a9e2f47`, `cd960f82` | **C# crypto backend:** the default changes from Go (0.32.1) to Rust, raised to 0.40.2 (`cs/config/cs/Build.props:30-35`, `cs/config/cs/Packages.props:4-5`); key generation and feature flags unchanged (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/KeyGeneration.cs:23-26`; `cs/client/cs/src/Proton.Drive.Sdk/FeatureFlags.cs:5`) | proton-rpgp 0.3.1 | — | not applicable | — | none; M6.0.2's A6 now reads "Rust backend 0.40.2 by default" |
+| U18 | `d1e95db3` | C# reads epoch seconds as UTC and writes unspecified times as UTC, so times no longer shift by the device's offset (`cs/client/cs/src/Proton.Sdk/Serialization/EpochSecondsJsonConverter.cs:8-18`) | `DateTime<Utc>` throughout (fork `api/links.rs:426-432`) | — | not applicable | — | none |
+| U19 | `cbe81ca0` | JS lists invitations of one node, `GET drive/v2/user-link-access` (`cs/client/js/src/internal/sharing/apiService.ts:268-281`, `sharingAccess.ts:147-150`) | — | invitations unused (F10) | not applicable | — | none |
+| U20 | `2771aa45`, `4b7aa108`, `f62d6433`, `eacf7de8`, `77b9641a`, `f61589cb`, `318e49b9`, `d4837728`, `d6624a6a`, `47f78801`, `8f2289a3`, `9c7a3969`, `4739ff25`, `62c690e0`, `3c98d2b5`, `d33dad1c`, `fb4cd493`, `a30017d8`, `34c606cb`, `6deabc16`, `8cff4e79`, `c7c01f96` | C# buffers disposed on a failed download, exceptions kept in thumbnail results; search wasm randomness; Swift and Kotlin bindings; dependency, CI and lock-file updates; ESLint 10; translations; changelogs. No change to requests, limits or the service rules | — | — | not applicable | — | none |
+
+### Q5
+
+Upstream gives no date: `cs/README.md:23-28` still says "end of 2026/early 2027". The schema now shows how V1 trees
+move: an existing folder gets a hybrid key, a V2 key sealed with its V1 key, and may then hold V1 and V2 children
+(U16). The V2 shapes themselves (`CreateFolderCryptoV2Dto`, `CommitRevisionCryptoV2Dto` with a manifest hash, error
+2032 "crypto v2 disabled") were in the schema at `js/v0.24.0` already (`driveTypes.ts:3464`, `:5164-5169`, `:11218`,
+`:11459`). Inference, not read in code: a V1-only client cannot decrypt a V2 child, so the fork would return it as a
+degraded node (P26). The first V2 node in a tree is the signal to act; until then nothing changes.
+
+### Summary
+
+13 findings: 1 Medium (U8), 1 Low (U9), 6 same (U10–U15), 4 not applicable (U17–U20), 1 note (U16). Nothing High: no
+change to the correctness of what is read or written, to data written for other clients, or to the service rules. The
+one proposed change is U8's P27 amendment, which widens what D132 refuses. Q5 gains the hybrid folder keys but no date.

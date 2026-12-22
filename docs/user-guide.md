@@ -498,8 +498,9 @@ The state of a file is also visible as an extended attribute: `getfattr -d <file
 
 ## Files whose signatures do not verify
 
-Every file and folder on Proton Drive carries signatures: of its name, of its key and, for a file, of its content key. They
-are checked whenever PdMount reads a folder's listing or a changed node from the server. One that does not verify was
+Every file and folder on Proton Drive carries signatures: of its name (`name`), of its key (`key`, which also covers a
+file's content key and a folder's modification time) and, for a file, of its current version's modification time, size
+and digest (`content`). They are checked whenever PdMount reads a folder's listing or a changed node from the server. One that does not verify was
 signed by someone else than the address it names, or changed on the way; the official apps show such a node with a
 warning.
 
@@ -507,14 +508,14 @@ In My Files and Photos, PdMount refuses such a node until you accept it: it is l
 it, but opening, renaming, moving or deleting it fails with `Permission denied`, and so does creating anything in, or
 moving anything into, a folder whose key did not verify. In shared folders it is only reported, since other members'
 keys come from the server and a former member's deleted keys can make harmless failures. `status` shows
-`Signatures: N unverified, M refused`, and a desktop notification gives the number of newly found ones, at most every
-10 minutes per tree.
+`Signatures: N unverified, M refused`, and a desktop notification gives the number of files and folders newly found, or
+no longer covered by their accept (see below), at most every 10 minutes per tree.
 
 ```console
 $ pdmount signatures list
 8af5e319  refused   /docs/report.odt
   root: My Files
-  parts: content key
+  parts: content
   claimed signer: someone@example.com
   first seen: 2026-11-19
 $ pdmount signatures accept 8af5e319
@@ -523,7 +524,20 @@ accepted 8af5e319 in My Files: /docs/report.odt
 
 Accept a node only when you know where it comes from, for example a file a colleague uploaded from a device whose keys
 were reset. The accept holds on this device and profile while the node's signatures stay as they are now; if they change
-(another signer, another name), it is refused again. A name marked `[name unverified]` in the list is text whose author
+(another signer, another name, for `key` other keys, for example a key the server replaced under the same signer, or for
+`content` a new version of the file), it is refused again, logged as a warning that names what changed, and counted in
+the next notification. Renaming or moving the node keeps an accept of its `key`. A move of a node without an author
+(`anonymous`, for example uploaded through a public link) signs its key anew: its `key` then most likely verifies,
+and if it still does not, PdMount asks again. An accept of `key` given with PdMount 0.6 or earlier asks once more. An
+accept of `content` holds for that version of the file only; a server that rewrote that same version's modification
+time, size or digest with a failing signature would keep it (a known gap; the content itself is still checked).
+
+Every write PdMount sends into a folder, or to a file or folder it renames, moves or updates, expects the keys it last
+read for them. If the server changed those keys since, without telling this device, nothing is sent: PdMount reads
+the node again and, if it is now refused, parks the write; the file's next `close` or `fsync` fails with
+`Permission denied`, and `pdmount sync` and `pdmount queue list` show "refused: the signatures of … do not verify".
+When you accept the node again, the accept sends the writes it held back (`pdmount signatures accept` says how many),
+and those files' next `close` or `fsync` no longer fails; other parked writes stay parked. If the node still verifies, the write is sent again with its new keys. A name marked `[name unverified]` in the list is text whose author
 is not proven; it can still be read.
 
 A node is checked when PdMount reads it, so a folder you never opened here is not checked. `pdmount signatures check`
@@ -667,7 +681,7 @@ or started by D-Bus on demand; `WARN`: none, or no bus).
 | "PdMount: N changes from the last session are still uploading", then "… uploaded" | The last stop left changes queued; they upload now | Nothing |
 | "PdMount: changes on their way from <device>" | Another device left changes that will reach this one when it runs again ("Telling other devices that changes are coming") | Avoid editing those files until then |
 | "PdMount: N changes to <share> wait", "… kept" | A share no longer lets you write, or is gone; your changes are kept ("Files others shared with you") | `pdmount status` |
-| "PdMount: unverified signatures" | Newly found files or folders whose signatures do not verify ("Files whose signatures do not verify") | `pdmount signatures list` |
+| "PdMount: unverified signatures" | Files or folders newly found whose signatures do not verify, or no longer covered by their accept ("Files whose signatures do not verify") | `pdmount signatures list` |
 
 **Show.** A conflict notification has a **Show** button when the desktop offers buttons: your file manager opens the
 folder with the conflict copy selected (the file that came back, for a file deleted here). A file manager that does not

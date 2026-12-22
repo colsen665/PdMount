@@ -11,8 +11,8 @@ proton-sdk-rs2   = { git = "https://github.com/colsen665/proton-sdk-rs2", rev = 
 
 **State (M6.0.4, D099):** the patches are rebased onto upstream 0.5.1, with P19 added on top (M6.0.1, pin `70f10ff`),
 and P16 and P13 amended for M6.0.3 V-2 and V-3 (M6.0.4.2, M6.0.4.3), then the parity patches P20–P28 and the amended
-P2, P3, P4 and P19 (M6.0.4.5–M6.0.4.16), then P29 and P19 amended again (M6.0.7), then P30 (M6.0.11). PdMount pins
-`pdmount-0.5` at `19cc34d` (tag `pin/19cc34d`). The `0.5/*`
+P2, P3, P4 and P19 (M6.0.4.5–M6.0.4.16), then P29 and P19 amended again (M6.0.7), then P30 (M6.0.11), then P16 amended again (M7.0.2), then P27 amended (M7.0.4a), then P2 and P27 amended again (M7.0.5, M7.0.6a; merged locally into `pdmount-0.5` at `41fd9a0`, not pushed, not pinned), then P2 and P27 amended a third time (M7.0.7a; `95635fb` and `b255955`, merged only into the local trial branch `trial/m707a` at `488b96d`, `pdmount-0.5` not moved, not pushed, not pinned). PdMount pins
+`pdmount-0.5` at `5cc72a7` (tag `pin/5cc72a7`). The `0.5/*`
 branches, `pdmount-0.5`, `base/0.5.1` and the pin tags are on GitHub.
 
 ## Fork repository
@@ -102,8 +102,8 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Problem:** the downloaded block's SHA-256 is computed (`sdk/node/download.rs:245-246`) and discarded.
   `CompletedDownloadManifestVerificationException` is defined but never raised.
 - **Fix:** compare each block's digest with `BlockDto.hash_digest`, and verify the manifest signature over the concatenated hashes as
-  `RevisionReader.cs:366-382` does. Raise typed integrity errors. The manifest check covers the full-download path only;
-  block-map reads get it from P17.
+  `RevisionReader.cs:365-388` does (`Cryptography/Implementation/RevisionCryptography.cs:186-229`). Raise typed
+  integrity errors. The manifest check covers the full-download path only; block-map reads get it from P17.
 - **0.5.1:** still needed; rebased without conflict.
 - **Amended 2026-11-19 (parity R6, Medium; M6.0.4.12):** a second commit on the branch.
   - *Where:* `sdk/block/download.rs` (`download_with_retries`, `classify_error`; fork lines 81-108 before the change).
@@ -111,7 +111,7 @@ patch's **0.5.1** line says what the rebase found and changed.
     fresh target answered 404 too, failed with the raw 404, which a caller cannot tell from any other missing resource;
     C#'s `BlockDownloader` raises `DataIntegrityException("File contents are incomplete")`
     (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Download/BlockDownloader.cs:39-61`). A hash mismatch failed at once, while
-    the JS SDK retries any failed block once for bit flips (`cs/client/js/src/internal/download/fileDownloader.ts:329-347`).
+    the JS SDK retries any failed block once for bit flips (`cs/client/js/src/internal/download/fileDownloader.ts:331-349`).
   - *Fix:* both cases of a block still missing after the refresh fail with `DataIntegrityException` ("File contents are
     incomplete: block #n …", with the 404 in the message). A hash mismatch is fetched once more, with a warning; a
     second one fails with `DataIntegrityException` as before. A connection cut in the body is still not retried (R6's
@@ -129,6 +129,64 @@ patch's **0.5.1** line says what the rebase found and changed.
     Whether an expired target answers 404 is still **not proven**: a probe would have to hold a block map for more than
     30 minutes (its `PROBE_P2_WAIT`). A gone blob of an active revision cannot be provoked from a client, so that case
     stays unproven too.
+- **Amended 2026-12-15 (security review 2026-11-18 V-11, Low; M7.0.5; D145):** a third commit on the branch, `dbad49d`,
+  bounds the encrypted body of a block or thumbnail at 8 MiB.
+  - *Where:* fork `block/download.rs` (`download_verified`, `download_with_retries`, `classify_error`),
+    `node/download.rs` (`BlockDownloader::download`, `execute_download`), and the two thumbnail downloads,
+    `client.rs` (`download_thumbnail`) and `node/file/mod.rs` (`download_thumbnail_inner`).
+  - *Problem:* each read a storage blob's body whole into memory (`response.bytes()`, fork `block/download.rs:79`,
+    `node/download.rs:387`, `client.rs:769`, `node/file/mod.rs:332` at `5cc72a7`) before any check, so a server, or
+    anyone in the middle with a valid certificate, could make the client hold any amount. Every official client writes
+    4 MiB plaintext blocks (C# `RevisionWriter.DefaultBlockSize`, `cs/v0.34.0`), and encryption adds well under 1 %.
+  - *Fix:* `MAX_ENCRYPTED_BLOCK_SIZE` (8 MiB, D145) and `block::download::read_blob_body`, used by all four. A
+    `Content-Length` above the limit fails before any of the body is read; otherwise the body is read with `chunk()` into
+    a buffer that stops at the limit, so a chunked body fails as soon as it crosses it. The failure is a
+    `DataIntegrityException` ("File contents are too large: block #n has an encrypted body over the limit of 8388608
+    bytes (Content-Length …)", or "(more than 8388608 bytes received)"; "a thumbnail" for a thumbnail), with no URL or
+    token (P16). It is not retried: another fetch of the same target gets the same answer. The hash mismatch's one
+    retry (amendment above) now happens where the hash is checked, in `download_with_retries`, and `classify_error`
+    fails every `DataIntegrityException` that comes from the fetch; `execute_download`'s retry loop returns one at once.
+    A distinct error type or a marker on `DataIntegrityException` was not needed: the mismatch is the only integrity
+    failure worth a second fetch, and the loop knows it without a downcast, while callers keep matching one type.
+  - *Behaviour change:* a body over 8 MiB fails with `DataIntegrityException` after one request; before, it was read
+    whole and then failed its hash check (twice) or, without a listed hash, was decrypted.
+  - *PdMount:* maps `DataIntegrityException` to `Integrity` (EIO, the block not cached, logged at ERROR) as before, and
+    retries only a body cut off on the way (R6), so the failure is final there too. No code change.
+  - *Tests (local HTTP server, `block::download::blob_server`):* a `Content-Length` over the limit fails with no body
+    sent and the connection held open; a chunked body that never ends fails once it crosses the limit; a body of
+    exactly the limit, whole or chunked, is read; through `download_verified` and through `node::download`'s
+    `BlockDownloader`, both failures take one request and write nothing, and a 4 MiB block downloads and decrypts; a
+    data integrity error of the fetch is not retried (the classification test expected one retry before). With the old
+    reads or the old retry, the failure tests fail (a timeout, or 5 requests instead of 1).
+  - *0.5.1:* `cargo test -p proton-drive-sdk` passes on the branch (175 tests) and on a trial merge into `pdmount-0.5`
+    at `5cc72a7` (with `-p proton-sdk-rs2`: 355, 1 ignored), which merged without a conflict. `0.5/feat/block-map`
+    (P3, based on P1 and P2) and P29 (based on `pdmount-0.5`) are not rebased, as after the amendment above.
+- **Amended 2026-12-15 (review of M7.0.5 and M7.0.6, finding 2; M7.0.7a):** a fourth commit on the branch, `95635fb`,
+  bounds the body of a storage error at 64 KiB.
+  - *Where:* fork `api/storage.rs` (`DefaultStorageApiClient::get_blob_stream`, `upload_blob_with_progress`),
+    `block/download.rs` (`read_blob_body`, and the test server `blob_server`).
+  - *Problem:* V-11 stayed open through error bodies. `get_blob_stream` read the body of any answer that was not a
+    success whole (`response.text()`, fork `api/storage.rs:239` at `41fd9a0`) into its `HttpTransferError`, and the
+    block downloader fetches a retryable 5xx up to five times; the blob upload did the same with every answer it does
+    not retry (`:173`: a 4xx, and a 2xx, whose body also went into the decode error of one that looks like JSON).
+  - *Fix:* `MAX_STORAGE_RESPONSE_BODY_SIZE` (64 KiB) and `api::storage::bounded_response_text`, used on both paths:
+    the body is read with `chunk()` up to the limit and cut there, the rest is dropped with the connection, and a cut
+    body ends with "[truncated: body over 65536 bytes]". The loop is `api::storage::read_body_up_to`, which
+    `read_blob_body` now uses too, with the same behaviour (a body over 8 MiB fails). The messages are otherwise as
+    before; an empty download error body still names the status. No URL or token is added (P16).
+  - *Behaviour change:* a storage error's message holds at most 64 KiB of the body plus the note; before, the whole
+    body. A 2xx upload answer over 64 KiB that looks like JSON fails to decode (none is known: the storage answers an
+    upload with an empty body or a short JSON).
+  - *PdMount:* maps `HttpTransferError` by its status as before (`proton.rs`, `map_transfer_error`); only the message
+    is shorter. No code change.
+  - *Tests (local HTTP server, `blob_server::serve_status`):* a 500 and a 403 whose body never ends, or is 4 MiB, fail
+    at once with their status and a message of the limit plus the note, after one request; a 413 and a 400 answer to an
+    upload the same; a 2xx upload answer that looks like JSON and is 4 MiB gives a bounded decode error; a short error
+    body is kept whole, an empty one names the status; `read_body_up_to` cuts a chunk at the limit. With the old reads
+    the two oversized-body tests fail (they time out on the endless body).
+  - *0.5.1:* `cargo test -p proton-drive-sdk` passes on the branch (180 tests). A trial merge into `pdmount-0.5` at
+    `41fd9a0` (local branch `trial/m707a`: this branch as `c48890d`, then P27's third amendment as `488b96d`) has no
+    conflicts, and `cargo test -p proton-drive-sdk -p proton-sdk-rs2` passes on it (378 tests, 1 ignored).
 
 ### P3 — Public reusable block map
 - **Where:** `sdk/node/file/download.rs:173-212` (`download_range` rebuilds the download state on every call).
@@ -325,7 +383,8 @@ patch's **0.5.1** line says what the rebase found and changed.
   bodies (encrypted node passphrases), and the move, copy, link-details and trash responses. The trash, share and
   thumbnail-block decode errors carry the whole body too.
 - **Fix:** the logs are removed (the move requests still log their URL); the decode errors keep the serde error only.
-- **Left as is:** the generic decode helpers (fork `pdmount-0.5`: `api/mod.rs:260,295,309,318`), `api/storage.rs:193`,
+- **Left as is:** the generic decode helpers (fork `pdmount-0.5`: `api/mod.rs:260,295,309,318`), `api/storage.rs:193`
+  (its body bounded at 64 KiB since P2's M7.0.7a amendment),
   `api/docs.rs:231`, the shared-by-me/with-me and album decoders, and, new in 0.5, the search parser (`search.rs:223`) and
   the Docs `ddocs get` decoder (`docs.rs:1016`) still put the body into the error of a malformed reply (error text, not a
   log call); PdMount logs such errors at WARN. TODO Known gaps ("Security (M4.0.1)").
@@ -360,6 +419,16 @@ patch's **0.5.1** line says what the rebase found and changed.
     and 400 give errors whose `{:#}` and `{:?}` texts lack the selector (failed before the fix with the URL in both the
     status and the transport text); 503 then 422 then 200, and a dropped connection then 200, complete the login; a
     timed-out and a rejected sign-in send the `DELETE`. PdMount: `sign_in_errors_hide_the_fork_selector`.
+- **Amended (M7.0.2, parity follow-up U2, Low):** a third commit keeps storage tokens out of `Debug` output.
+  - *Where:* `sdk/api/block.rs` (`BlockDto`, `BlockUploadTarget`, `BlockUploadUrl`), `sdk/api/file/thumbnail.rs`
+    (`ThumbnailBlock`), and the fork's `node/file/block_map.rs` (`BlockMapEntry`, from P17).
+  - *Problem:* the five types derived `Debug` with the token, which alone fetches or writes a block for up to 30 min;
+    no log call printed one, but any `{:?}` of them, or of a `BlockMap` (whose own `Debug` hides only the content
+    key), would. The official JS SDK stopped logging block tokens in `0d9bbb98` (`docs/sdk-parity.md`, U2).
+  - *Fix:* a hand-written `Debug` for each that prints the token as `<n bytes>`; the other fields as before.
+  - *Behaviour change:* none.
+  - *Test:* `block_map::tests::debug_output_shows_no_storage_token` (a `BlockMap`, a `BlockDto`, an upload target, an
+    upload URL and a thumbnail block).
 
 ### P17 — Manifest verification on block-map reads
 - **Where:** `node/file/block_map.rs` (P3: `get_block_map`, new `verify_block_listing`), `sdk/node/download.rs`
@@ -492,8 +561,8 @@ patch's **0.5.1** line says what the rebase found and changed.
   uploaded and committed; after the commit PdMount seeds the block cache from the plaintext snapshot (DESIGN §7.4 step 8),
   so only another device's read found it. Both official SDKs check every block before upload and encrypt it once more on
   a failure: C# decrypts a prefix with the session key from the verification endpoint and compares it with the plaintext
-  prefix (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/Verification/BlockVerifierBase.cs:20-46`,
-  `Nodes/Upload/ContentEncryptionOperations.cs:77-88`); JS decrypts the whole block "to try to detect bitflips / bad
+  prefix (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/RevisionCryptography.cs:241-267`,
+  `Nodes/Upload/VerifiedBlockEncryption.cs:110-122`); JS decrypts the whole block "to try to detect bitflips / bad
   hardware" (`cs/client/js/src/internal/upload/cryptoService.ts:203-231`, `streamUploader.ts:76`, `:315-353`).
 - **Fix:** `verify_block(encrypted_data, plain_data)` decrypts the whole block with the verification session key and
   compares it with the plaintext, then computes the token as before. Whole block rather than C#'s prefix: the blocks this
@@ -524,7 +593,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   object of a few bytes. The official SDKs create and commit a file or revision under 128 KiB (with its thumbnails, × 1.1
   for encryption) in one request to `v2/volumes/{volumeID}/files/small` or `…/files/{linkID}/revisions/small`, behind the
   feature flag `DriveSmallFileUpload` (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/RevisionUploadBackendFactory.cs:11-12`,
-  `:113-127`; `Api/Files/SmallRevisionUploadBackend.cs`; `Api/Files/FilesApiClient.cs:118-205`; JS
+  `:109-123`; `Api/Files/SmallRevisionUploadBackend.cs`; `Api/Files/FilesApiClient.cs:118-205`; JS
   `cs/client/js/src/internal/upload/index.ts:13`, `:40-47`, `smallFileUploader.ts`, `apiService.ts:342-488`).
 - **The feature flag:** neither official SDK reads it from the server. Both take a `FeatureFlagProvider` from the
   application (C# `IFeatureFlagProvider`, default `AlwaysDisabledFeatureFlagProvider`; JS `featureFlagProvider`, default
@@ -578,7 +647,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   retries the `PUT` after a timeout or a 5xx, so a commit whose first answer was lost after the server applied it comes
   back as 2511 ("incompatible state": the revision is no longer a draft) and is reported as failed. C# reads the revision
   then and reports success when it is `Active` or `Obsolete`
-  (`cs/client/cs/src/Proton.Drive.Sdk/Api/Files/RegularRevisionUploadBackend.cs:143-170`, `:267-280`).
+  (`cs/client/cs/src/Proton.Drive.Sdk/Api/Files/RegularRevisionUploadBackend.cs:135-162`, `:259-272`).
 - **Fix:** `seal_revision`: an answer with a non-success `Code` is an `ApiError`, 2xx or not. On 2511 it reads the
   revision (without block URLs) and succeeds when its state is `Active` or `Superseded` (C#'s `Obsolete`); a draft, or a
   revision that cannot be read, keeps the 2511 error (C# throws the read's error instead). The upload then returns the
@@ -603,7 +672,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   the draft). Parity finding W6 (Low), M6.0.4.6.
 - **Problem:** the size is known before the upload (DESIGN §7.4 step 3) but never reached the server, which can refuse an
   upload over quota at the draft only when it is told the size. Both official SDKs send `IntendedUploadSize`: C#
-  the exact size on both drafts (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/NewFileDraftProvider.cs:144`,
+  the exact size on both drafts (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/NewFileDraftProvider.cs:62`,
   `NewRevisionDraftProvider.cs:38`); JS rounds a new file's size down to 100 000 bytes and sends none below that ("The
   client shouldn't send the clear text size of the file"), and a revision's exact size
   (`cs/client/js/src/internal/upload/apiService.ts:102-123`, `:154`).
@@ -632,7 +701,7 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Problem:** the membership of a node shared with the user decodes neither the accepting address (`AddressID`) nor the
   member's acceptance signature (`InviteeSharePassphraseSessionKeySignature`), so a node has `shared_by` only. The JS
   SDK verifies and exposes the acceptance as `acceptedBy` since `3b8d4428`
-  (`cs/client/js/src/internal/nodes/cryptoService.ts:401-530`, `verifyMembershipInvitee`;
+  (`cs/client/js/src/internal/nodes/cryptoService.ts:401-538`, `verifyMembershipInvitee`;
   `cs/client/js/src/crypto/driveCrypto.ts:663-684`, `verifyAcceptInvitation`).
 - **Fix:** both fields in the DTO, and `NodeMembership::accepted_by`, checked as JS does: the member key packet is
   decrypted with the private keys of the accepting address, and the signature over its session key is verified with that
@@ -659,11 +728,12 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Problem:** `get_share` fetched the share (`GET shares/{id}`), and the decryption fetched it again after decrypting,
   only to build the `Share` from the second answer: two requests for a share not in the cache, and one more for the My
   Files and Photos roots, which already hold the share from their v2 response. C# sends one per share
-  (`cs/client/cs/src/Proton.Drive.Sdk/Shares/ShareOperations.cs:8-10`) and passes the root and type to the decryption
-  (`Shares/ShareCrypto.cs:11-19`).
+  (`cs/client/cs/src/Proton.Drive.Sdk/Shares/ShareOperations.cs:12-14`) and decrypts that response
+  (`:53-75`).
 - **Fix:** the decryption takes the `Share` from its caller and sends no request. `get_share` builds it from its one
-  response; the My Files and Photos roots from their v2 response, as C# does (root = the response's link on its volume,
-  type `Main` or `Photos`, `NodeOperations.cs:452-460`, `PhotosNodeOperations.cs:32-40`). The public
+  response; the My Files and Photos roots from their v2 response, which C# decrypts without another request
+  (`Nodes/NodeOperations.cs:369-382`, `Nodes/PhotosNodeOperations.cs:26-39`); root = the response's link on its volume,
+  type `Main` or `Photos`. The public
   `ShareCrypto::decrypt_share`, which is given neither root nor type, keeps its signature and fetches the share once
   before decrypting instead of after.
 - **Test:** `get_share` against a local HTTP server that counts requests: one GET for a share not in the cache, none
@@ -709,39 +779,196 @@ patch's **0.5.1** line says what the rebase found and changed.
 ### P27 — Signature verification failures kept on the node
 - **Where:** `sdk/node/crypto.rs` (`decrypt_link`, `decrypt_hash_key`, `decrypt_content_key`, `decrypt_file`),
   `sdk/node/authorship.rs` (`AuthorshipClaim`), `sdk/node/mod.rs` (the converter's `name_author`, `author`,
-  `content_author`). Parity finding R8 (Medium), M6.0.4.10; D132.
+  `content_author`); since M7.0.4a also `sdk/node/revision.rs` (the active revision's extended attributes) and
+  `sdk/node/folder.rs` (a folder's); since M7.0.6a also the fork's new `node/key_material.rs` (the key material
+  digest); since M7.0.7a also `sdk/node/folder.rs` and `sdk/node/file/mod.rs` (`get_secrets`), `sdk/node/operations.rs`
+  (moves, copy, rename), `sdk/client.rs` and `sdk/error.rs` (the expected key material). Parity finding R8 (Medium),
+  M6.0.4.10; U8 (Medium), M7.0.4a; D132, D144; D132's key-swap gap, M7.0.6a; its write side, M7.0.7a.
 - **Problem:** `name_author` and `author` are always the claimed emails and `content_author` always the claimed author
   (`to_potential_author` never reports a failure, `sdk/node/authorship.rs:63-68`; `sdk/node/mod.rs:1189-1194`,
   `:1322-1327`), so a caller cannot see that a signature did not verify; failures reach telemetry only. The name is
   checked against the node's author (`SignatureEmail`), not the name's (`NameSignatureEmail`); an anonymous node's
   passphrase and name are not checked; the hash key is checked without the node key; a named author whose keys cannot be
-  had counts as verified; `ContentKeySignature` is never checked (`sdk/node/crypto.rs:286-308`). The official SDKs keep
-  each failure on the node (C# `Nodes/Cryptography/NodeCrypto.cs:180-347`, `DtoToMetadataConverter.cs:222-232`,
-  `:389-400`; JS `nodes/cryptoService.ts:96-150`).
+  had counts as verified; `ContentKeySignature` is never checked (`sdk/node/crypto.rs:286-308`). A failed check of a
+  file's or a folder's extended attributes is only logged (U8, see the amendment below). The official SDKs keep each
+  failure on the node (C# `Cryptography/Implementation/LinkDecryption.cs:14-130`, `NodeCryptography.cs:15-88`,
+  `:227-245`; JS `nodes/cryptoService.ts:96-150`).
 - **Fix:** as C#: the name is checked against its own author, the passphrase against the node's; for an anonymous node
   both against the parent's key (none for a root); the hash key and the content key against the node key and the node
   author's keys; `ContentKeySignature` is verified over the content key (missing or foreign: a failure); a named author
-  without keys is a failure (`AuthorshipVerificationFailure::NO_VERIFICATION_KEYS`). The converter keeps each failure:
-  `name_author` from the name, `author` from the passphrase (a folder's hash key first), the active revision's
-  `content_author` from the content key, as `PotentialObject::Degraded` with a `SignatureVerificationError` naming the
-  claimed author. New `AuthorshipClaim::to_verified_author`, `verification_claim`, `checked`;
-  `LinkDecryptionResult::name_authorship_claim`.
+  without keys is a failure (`AuthorshipVerificationFailure::NO_VERIFICATION_KEYS`). The converter keeps each failure
+  as `PotentialObject::Degraded` with a `SignatureVerificationError` naming the claimed author: `name_author` from the
+  name; `author` from the first failure of the passphrase, then a file's content key or a folder's hash key, then a
+  folder's extended attributes (checked against the node's author, an anonymous folder's against its key); the active
+  revision's `content_author` from its extended attributes, checked against the revision's signer (an anonymous
+  revision's against the node key), and without extended attributes the claimed signer, verified, with no key fetched.
+  Extended attributes that do not decrypt stay absent and logged (P4); for a file that leaves `content_author`
+  degraded, for a folder it leaves `author` as it is. New `AuthorshipClaim::to_verified_author`, `verification_claim`,
+  `checked`, `without_keys`; `LinkDecryptionResult::name_authorship_claim`;
+  `AuthorshipVerificationFailure::DECRYPTION_FAILED`; `ClaimedRevisionAttributes::decrypt_active`. Since M7.0.6a every
+  decoded node also carries `key_material_digest`, a digest of its link's key material as the API sent it (see the
+  second amendment).
 - **Behaviour change:** nodes whose signatures do not verify now carry degraded authors; nothing is refused and the node
-  decodes as before. Telemetry also reports content key verification failures, which it never saw.
+  decodes as before. Telemetry also reports content key verification failures, which it never saw. Since M7.0.4a, a
+  failed content key moves from `content_author` to `author`, and `content_author` says whether the active revision's
+  extended attributes verify (see the amendment). Since M7.0.6a, `NodeBase` and `DegradedNodeBase` have a new public
+  field, `key_material_digest` (see the second amendment). Since M7.0.7a, `NodeSecrets` has one too, and a write can
+  be bound to the key material its caller expects (see the third amendment).
 - **PdMount:** reports the failed parts with the node (`RemoteNode::unverified`, with the claimed signers and a digest)
   and logs it at WARN once per node and process; since M6.0.6 a tree in `refuse` mode (My Files and Photos by default)
   refuses it until `pdmount signatures accept`, and every tree lists it (D132 amended, D134, DESIGN §6.3).
 - **Test:** a folder whose name is signed by a stranger decodes with its name author unverified and its author
   verified; a folder whose named author has no keys has both unverified; the content key verifies with its node key's
   signature, not with a stranger's or none; a hash key signed by its node key verifies, a stranger's does not (all four
-  failed before). PdMount: `an_unverified_node_is_logged_once_and_shown`.
+  failed before). PdMount: `an_unverified_node_is_logged_once_and_shown`. The amendments' tests are listed below.
 - **Real account (checked 2026-11-19, `crates/pdmount/src/probe_parity.rs`):** none. Of 3 720 nodes decoded without the
   entity cache (My Files 780 folders and 2 801 files, the two folder shares 19 and 117 below their roots, Photos 3), no
   name author, node author or content author is unverified and none is degraded; this covers content key signatures and
   folders' hash keys written by the official clients (no integrity telemetry either). The account has no anonymous node,
   so those checks are exercised by the unit tests only.
 - **0.5.1:** new. Branch `0.5/feat/node-verification` from `0.5/fix/undecryptable-node` (P26), whose converter it
-  changes.
+  changes. Amended in M7.0.4a (`8c9432e`), M7.0.6a (`20b7ba7`) and M7.0.7a (`b255955`), one commit each on the
+  branch.
+- **Amended (M7.0.4a, parity follow-up U8, Medium; D144):** a second commit on the branch, `8c9432e`, keeps failed
+  signatures of extended attributes on the node, as both official SDKs do at `cs/v0.34.0`.
+  - *Problem:* a file's `content_author` was the check of its content key (fork `node/mod.rs:2310-2314` at
+    `05bece0`), and a failed check of its active revision's extended attributes, which give its size, modification time
+    and SHA-1, was only logged (`node/revision.rs:293-315`); so was a folder's (`node/folder.rs:363-398`). An anonymous
+    node's extended attributes were not checked at all. C# now takes the content author from the check of the revision's
+    extended attributes against the revision's signer, and the claimed signer when there are none; the content key's
+    check goes into the key author, and so does a folder's extended attributes' signature, after its hash key's
+    (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/NodeCryptography.cs:15-45`, `:47-88`, `:225-256`;
+    `ExtendedAttributesDecryption.cs:11-64`). JS does the same (`cs/client/js/src/internal/nodes/cryptoService.ts:171-215`,
+    `:239-283`, `:581-635`).
+  - *Fix:* `ClaimedRevisionAttributes::decrypt_active` checks the active revision's extended attributes against the
+    revision's signer, or the node key for an anonymous revision, and gives the content author; the claimed values are
+    used whatever the check says. `decrypt_file` fetches the signer's keys only when the revision has extended
+    attributes. `decrypt_folder_modification_time` also returns its failed check, against the node's author or for an
+    anonymous folder the folder key. The converter feeds `author` in the official order: passphrase, content key or
+    hash key, a folder's extended attributes.
+  - *C# and JS:* they agree on all of this, except that C# fetches the revision signer's keys even when there are no
+    extended attributes (`cs/client/cs/src/Proton.Drive.Sdk/Account/AccountKeyProvider.cs:110-131`); the fork follows
+    JS (`cryptoService.ts:599-607`): nothing to check, nothing fetched. The result is the same.
+  - *Decrypt failure:* extended attributes that do not decrypt stay absent and logged (P4). Both official SDKs then
+    report the file's content author as failed (C# `ExtendedAttributesDecryption.cs:48-56`, JS `cryptoService.ts:625-633`)
+    and keep a folder's out of the key author (C# `NodeCryptography.cs:31-36`, `:252-256`; JS `:211-214`); the fork does
+    the same, with the message "it does not decrypt".
+  - *Behaviour change:* a file whose content key signature fails now has `author` degraded instead of
+    `content_author`; a file whose revision's extended attributes fail to verify or to decrypt has `content_author`
+    degraded, naming the revision's signer; a folder whose extended attributes fail to verify has `author` degraded. No
+    public type or field changes.
+  - *PdMount:* M7.0.4b (D144) reads `content_author` as the `content` part.
+  - *Real account (checked 2026-12-06, `crates/pdmount/src/probe_parity.rs`, `PROBE_ONLY=P27`, against `5cc72a7`):*
+    none. Of 170 nodes decoded without the entity cache (My Files 24 files and 7 folders, the two folder shares 117 and
+    19 below their roots, Photos 3; the account no longer holds `pdmount-m1/`, so far fewer than in M6.0.4), no name
+    author, node author or content author is unverified and none is degraded: the extended attributes the official
+    clients wrote verify. 81 requests, no 429. The SDK's 32 `packet header mismatch between reading and writing` WARN
+    lines come from the pgp crate and are the same with the pin `05bece0` (and in the daemon's log since 2026-10-20).
+  - *Tests:* a file whose revision's extended attributes are signed by a stranger or by nobody has `content_author`
+    degraded naming the revision's signer, with the claimed time kept, and an anonymous revision's verify only with the
+    node key; a revision without extended attributes has the claimed signer as `content_author`, verified, with no key
+    fetched; extended attributes that do not decrypt leave `content_author` degraded; a content key signed by a stranger
+    leaves `author` degraded and `content_author` as the extended attributes say; a folder whose extended attributes are
+    signed by a stranger has `author` degraded (all five failed before). The P27 tests before still pass.
+  - *0.5.1:* merged into `pdmount-0.5` as `5cc72a7`; the merge conflicted with P4's amendment in `node/revision.rs` and
+    is resolved there (`decrypt_active` parses with `ClaimedRevisionAttributes::parse`). P29 and P30, based on
+    `pdmount-0.5`, are not rebased, as P14 and P17 were not after the amendments of P13 and P16.
+- **Amended again (M7.0.6a, D132's key-swap gap; the scope chosen by the user, 2026-12-15):** a third commit on the
+  branch, `20b7ba7`, puts a digest of the link's key material on the decoded node.
+  - *Problem:* a caller that accepts a node whose `author` check failed cannot tell when the key material it accepted is
+    replaced: a server that swaps the node key or a file's content key, with a new signature and the same claimed
+    signer, gives a node that looks as before (D132, "Known gaps"). The decoded node carries neither the packets nor
+    their signatures.
+  - *Fix:* `NodeBase::key_material_digest` and `DegradedNodeBase::key_material_digest`, of the new type
+    `node::KeyMaterialDigest` (`pub [u8; 32]`; `Debug`, `Display` and serde as 64 lowercase hex digits). It is the
+    SHA-256 of the link's key material as the response carries it, before anything is decrypted:
+    `"proton-drive-sdk/node-key-material/v1"`, a kind byte (1 a file or photo, 2 a folder or album), then five fields,
+    each a presence byte (0 absent, 1 present), its length as a big-endian `u64` and its bytes, an absent one `0` and
+    length 0: `Link.NodeKey`, `Link.NodePassphraseSignature`, `Link.SignatureEmail`; for a file
+    `File.ContentKeyPacket` (the bytes after base64 decoding, as the DTO holds them) and
+    `File.ContentKeyPacketSignature`, for a folder `Folder.NodeHashKey` and `Folder.XAttr`. A photo's file fields come
+    from `Photo`, an album's from `Album`, as the converter reads them; a file or folder part the response left out
+    counts as absent. The armored fields are hashed as the text received. The converter computes it once per link,
+    so the listing, the trash listing, P13's fresh batch, a single read, the Photos reads and the entity cache give the
+    same value; a node whose checks fail and one that does not decrypt (P26) carry it too.
+    `FolderOperations::create` fills it from its creation request, with the same layout. A node from an entity cache
+    entry written before the field existed has an all-zero digest (`serde(default)`).
+  - *The passphrase left out (user, 2026-12-15):* `Link.NodePassphrase` is not hashed. A move rewrites it: the fork's
+    move re-encrypts it to the new parent's key (`node/operations.rs`, `reencrypt_passphrase`; a new session key packet
+    and IV), so with it an accept would not survive a move. A key swap must change `NodeKey`, and a passphrase changed alone no longer unlocks the node key, so
+    the node does not decrypt (P26) and there is no failure to accept.
+  - *Behaviour change:* a new public field on `NodeBase` and `DegradedNodeBase`; nothing else changes. Code that builds
+    either literally needs the field or `..Default::default()`. The name, the name hash, the parent, the times and the
+    active revision do not change the digest, and neither do a rename or a move of a node that is not anonymous. A
+    move of an anonymous node changes it, through its new passphrase signature and `SignatureEmail`.
+  - *PdMount:* M7.0.6b binds an accept of the `key` part to it (D146).
+  - *Tests:* the layout as documented; each listed field changes the digest, an absent field differs from an empty
+    one, and every change gives another digest; the name, name hash, name signer, parent, encrypted passphrase,
+    modification time and active revision (its id, extended attributes, signer, or none) leave it as it is; a photo
+    and an album give the digest of the same file and folder fields; a folder creation request gives its link's
+    digest; hex in `Debug` and serde; a folder and a file (whose key checks fail) decoded by a listing, a fresh batch
+    and a single read, and read back from the entity cache, have the same digest, equal to their link's; a decoded folder's digest changes with another hash
+    key under the same signer and not with its name or parent; a folder whose passphrase is re-encrypted as a move does
+    decodes with the same digest; a file whose content key signature fails and a folder that does not decrypt carry
+    their links' digests. The fork's `cargo test -p proton-drive-sdk` passes on the branch (272 tests); clippy reports
+    no new warning (93 before and after).
+  - *0.5.1:* a trial merge into `pdmount-0.5` (at `420f613`, after P2's M7.0.5 amendment) has no conflicts, and `cargo
+    test -p proton-drive-sdk -p proton-sdk-rs2` passes on it (365 tests, 1 ignored). P29 and P30, based on
+    `pdmount-0.5`, are not rebased, as after the first amendment.
+- **Amended a third time (review of M7.0.5 and M7.0.6, finding 1; M7.0.7a):** a fourth commit on the branch,
+  `b255955`, checks the key material of the nodes a write encrypts to against the digest its caller expects.
+  - *Where:* fork `node/mod.rs` (`NodeSecrets`), `node/key_material.rs` (`ExpectedKeyMaterial`), `error.rs`
+    (`KeyMaterialChanged`), `client.rs` (`with_expected_key_material`), `node/folder.rs` and `node/file/mod.rs`
+    (`get_secrets`), `node/operations.rs` (`move_single`, `move_multiple`, `copy_single`, `rename`); the tests in the
+    new `node/key_material_checks.rs`.
+  - *Problem:* PdMount binds an accept of `key` to the digest of the node's last decode (D146), but the SDK encrypts to
+    keys it decodes itself: `FolderOperations::get_secrets` (fork `node/folder.rs:292-315` at `41fd9a0`) and
+    `FileOperations::get_secrets` take the secrets cache and, on a miss, decode the link fresh, which never reaches the
+    caller. A server that swaps an accepted folder's key or a file's content key without an event gets the next create,
+    upload or revision encrypted to the swapped key.
+  - *Fix:* `NodeSecrets::key_material_digest: Option<KeyMaterialDigest>` (serde default, left out when `None`): the
+    digest of the link the secrets were decoded from, the same as the node's; `FolderOperations::create` sets its
+    creation request's. So `FolderSecrets`, `FileSecrets` and the secrets cache's entries carry it; an entry written
+    before has none, and neither do secrets built by hand (an import's seed). New `node::ExpectedKeyMaterial` (node
+    uid to digest; `new`, `with`, `insert`, `get`, `is_empty`, `check`, `trusts_cached`) and
+    `ProtonDriveClient::with_expected_key_material(self, ExpectedKeyMaterial) -> Self` (read back with
+    `expected_key_material()`): every operation of the returned client checks the nodes in it where it reads their
+    secrets. `get_secrets` (folder and file) uses a cache entry only when it is decoded and carries the expected
+    digest; otherwise (no digest, another one, degraded) it decodes the node fresh, past the entity cache, and a fresh
+    decode with another digest fails with the new `error::KeyMaterialChanged { node_uid }` (public, `Clone`,
+    `PartialEq`; `downcast_ref` finds it as returned, `KeyMaterialChanged::find_in` anywhere in a chain). The moves,
+    the copy and the rename also check the node itself after its fresh decode. A node not in the expectation is read
+    as before.
+  - *Which nodes:* `create_folder` and `get_file_uploader` (when the upload creates its draft): the parent;
+    `get_file_revision_uploader`: the file; `move_node`, `move_node_with_original_hash`, `move_nodes`, `copy_node`: the
+    new parent and the node (its passphrase and name keys are re-encrypted to the new parent); `rename_node`,
+    `rename_node_with_original_hash`: the parent (the name is encrypted to its key and hashed with its hash key) and
+    the node. Each fails before its write request; reads that come first (the link details of a node decoded fresh,
+    the walk to the membership address) are sent. P21's small uploads on `pdmount-0.5` read their secrets through the
+    same `get_secrets` (a small revision also reads its content key packet fresh, for the verification code only).
+    `ProtonPhotosClient` builds a drive client of its own and is not covered.
+  - *API shape:* a client-level builder rather than new parameters or `_checked` variants: upstream's signatures and
+    call sites stay as they are, the check sits where every path reads a node's secrets (so paths not listed, an import
+    or P21, are covered too), and a caller makes one checked clone per write, which shares the caches, connections and
+    queues.
+  - *Behaviour change:* a new public field on `NodeSecrets` (code that builds one literally needs it); nothing else
+    without an expectation. With one, a cache entry from before or with another digest costs one `get_details`
+    request.
+  - *PdMount:* M7.0.7b passes the digests the tree knows (D146 amended there): every write makes one checked clone
+    (`proton.rs`, `expected_keys`), maps `KeyMaterialChanged` to `BackendError::KeyMaterialChanged` and decodes the
+    node again for the tree (`with_fresh`).
+  - *Tests (local Drive API server, `node::key_material_checks`):* decoded folder and file secrets carry their link's
+    digest, and so does a created folder's; a cache entry from before reads back without one; a cache entry with the
+    expected digest is used without a request, even after a key swap on the server; one without a digest or with
+    another is decoded fresh (without an expectation it is used as before); after a key swap on the server with
+    nothing in the secrets cache, every write (create a folder, upload a file, upload a revision, move, move with a
+    hash, move several, rename, rename with a hash, copy) given the old digest of each node it uses fails with
+    `KeyMaterialChanged` naming that node and sends no write; given the current digests or none, each sends its
+    request. With the checks disabled the three failure tests fail.
+  - *0.5.1:* `cargo test -p proton-drive-sdk` passes on the branch (280 tests); clippy reports no new warning (93).
+    The trial merge into `pdmount-0.5` (`trial/m707a`, after P2's M7.0.7a amendment) has no conflicts: `488b96d`,
+    378 tests and 1 ignored with `-p proton-sdk-rs2`. PdMount's `scripts/ci.sh --quick` passes against it through an
+    untracked `.cargo/config.toml` (844 tests, 9 ignored).
 
 ### P28 — Sign with the primary address key
 - **Where:** `rs2/account.rs:132-142` (`get_address_primary_private_key`), `:258-318` (`convert_from_address_dto`),
@@ -749,11 +976,12 @@ patch's **0.5.1** line says what the rebase found and changed.
   M6.0.4.8.
 - **Problem:** drafts signed with the address's first key whose OpenPGP version is below 6, not its primary key, which
   the official SDKs sign with (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/NewFileDraftProvider.cs:45`,
-  `NewRevisionDraftProvider.cs:50`). `get_address_primary_private_key` (folders, renames, moves, devices) was not
-  reliable either: `primary_key_index` counted every active key while the list it indexes holds only the keys that
-  unlocked, so a key that failed to unlock shifted the "primary" onto another key, and a primary that did not unlock
-  fell back to index 0. One address key token whose signature failed failed the whole address (`:280`). The key flag bits
-  were swapped (`:268-269`): bit 1 is "not compromised" (may verify), bit 2 "not obsolete" (may encrypt)
+  `NewRevisionDraftProvider.cs:47`, both through `Account/AccountKeyProvider.cs:25-30`).
+  `get_address_primary_private_key` (folders, renames, moves, devices) was not reliable either: `primary_key_index`
+  counted every active key while the list it indexes holds only the keys that unlocked, so a key that failed to unlock
+  shifted the "primary" onto another key, and a primary that did not unlock fell back to index 0. One address key token
+  whose signature failed failed the whole address (`:280`). The key flag bits were swapped (`:268-269`): bit 1 is "not
+  compromised" (may verify), bit 2 "not obsolete" (may encrypt)
   (`cs/incubating/account/cs/src/Proton.Drive.Sdk.Account/Api/Addresses/AddressKeyCapabilities.cs`).
 - **Fix:** rs2 keeps an address's keys as the official account client does
   (`cs/incubating/account/cs/src/Proton.Drive.Sdk.Account/Addresses/AddressOperations.cs`, `ConvertFromDtoAsync`): only
@@ -890,7 +1118,7 @@ the same names without the `0.5/` prefix and stay in the fork.
 | P13 | `0.5/feat/fresh-node-batch` | `223ae6a` (M6.0.4.3; was `f97022a`) | `base/0.5.1` | `f245e14` | after stable (D089) | merged into `pdmount-0.5` |
 | P14 | `0.5/feat/caller-name-hash` | `dcfc93e` | `pdmount-0.5` at `720f6e9` (needs P10, P13) | `0389db3` (on `pdmount` at `7c92076`) | after stable (D089) | merged into `pdmount-0.5` |
 | P15 | `0.5/fix/link-trash-time` | `b7433ac` | `base/0.5.1` | `0459ebb` | after stable (D089) | merged into `pdmount-0.5` |
-| P16 | `0.5/fix/no-secret-logs` | `1ea0985` (M6.0.4.2) on `a1fb48a` (squashed) | `pdmount-0.5` at `bb73ff8` (after P15) | `9290db0`, `6c6617f` (rustfmt; on `pdmount` at `c837e03`) | after stable (D089) | merged into `pdmount-0.5` |
+| P16 | `0.5/fix/no-secret-logs` | `c694f0d` (M7.0.2), `1ea0985` (M6.0.4.2) on `a1fb48a` (squashed) | `pdmount-0.5` at `bb73ff8` (after P15) | `9290db0`, `6c6617f` (rustfmt; on `pdmount` at `c837e03`) | after stable (D089) | merged into `pdmount-0.5` |
 | P17 | `0.5/feat/block-map-manifest` | `5ea7020`, `7777eea` (keys decoding) | `pdmount-0.5` at `4bca0d5` (after P16) | `6f6276d`, `5dd08b3` (on `pdmount` at `981bb1b`) | after stable (D089) | merged into `pdmount-0.5` |
 | P18 | `0.5/feat/block-parallelism` | `a3065fe` | `pdmount-0.5` at `f0b77c4` (needs P7) | `faf4691` (on `pdmount` at `631b4aa`) | after stable (D089) | merged into `pdmount-0.5` |
 | P19 | `0.5/fix/server-time-jitter` | `c368c40` (M6.0.7; was `3df2984`, `1f6dfac`) | `base/0.5.1`, with `0.5/feat/metadata-retry` (P12) merged in M6.0.7 | — (new in 0.5) | after stable (D089) | merged into `pdmount-0.5` |
@@ -930,7 +1158,19 @@ pin. Pushed on 2026-11-19 with tag `pin/10a4471`.
 M6.0.11 (2026-11-19): P30 merged with `--no-ff` on `10a4471`. Tip `19cc34d`, no conflicts. `cargo test -p
 proton-drive-sdk -p proton-sdk-rs2` passes on the branch and on the tip (344 tests, 1 ignored); PdMount's full `scripts/ci.sh` passed
 against the same tree through a local override (M6.0.10 and M6.0.11 together). PdMount uses P30's new functions, so it
-needs this pin. Pushed on 2026-11-19 with tag `pin/19cc34d`, which PdMount pins.
+needs this pin. Pushed on 2026-11-19 with tag `pin/19cc34d`.
+M7.0.2 (2026-11-21): P16's amendment `c694f0d` merged with `--no-ff` on `19cc34d`. Tip `05bece0`, no conflicts. `cargo
+test -p proton-drive-sdk -p proton-sdk-rs2` passes on the tip (345 tests, 1 ignored); PdMount's full `scripts/ci.sh`
+passed against the same tree through a local override. PdMount needs no new API, so the pin moves only to take the fix.
+Pushed on 2026-11-22 with tag `pin/05bece0`.
+M7.0.4a (2026-12-05): P27's amendment `8c9432e` merged with `--no-ff` on `05bece0`. Tip `5cc72a7`; a conflict with P4's
+amendment in `node/revision.rs`, resolved in the merge. `cargo test -p proton-drive-sdk -p proton-sdk-rs2` passes on the
+tip (350 tests, 1 ignored); PdMount's full `scripts/ci.sh` passed against the same tree through a local override, and
+P27's real-account check against it found no unverified node. Pushed on 2026-12-06 with tag `pin/5cc72a7`, which
+PdMount pins (M7.0.4b reads the amended authors).
+M7.0.5 and M7.0.6a (2026-12-15): P2's amendment `dbad49d` merged with `--no-ff` on `5cc72a7` (`420f613`), then P27's
+amendment `20b7ba7` (`41fd9a0`), both without a conflict. `cargo test -p proton-drive-sdk -p proton-sdk-rs2` passes on
+the tip (365 tests, 1 ignored). Not pushed; PdMount builds against it through a local override until the pin moves.
 
 On 0.4 (history): `pdmount` = `base/0.4.0` + the branches without the prefix, merged with `--no-ff`. It also contains
 `8c7ff8b`, the test-only fix above. Checks on 2026-10-19: 236 SDK tests pass (baseline 150), pdcli builds and its tests

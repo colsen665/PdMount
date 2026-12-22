@@ -38,7 +38,7 @@ use crate::errors::{CoreError, Result};
 use crate::metrics::check_not_hot;
 use crate::store::Store;
 use crate::vfs::Ino;
-use pdmount_backend::{BackendError, EventId, EventKind, LinkId, RemoteEvent};
+use pdmount_backend::{BackendError, EventId, EventKind, LinkId, RemoteEvent, RemoteNode};
 use rusqlite::OptionalExtension;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -278,6 +278,9 @@ impl Engine {
             check_not_hot(&self.metrics, "get_nodes");
             nodes.extend(self.backend.get_nodes(batch).await?);
         }
+        // Echoes of nodes whose key material the tree does not know yet (one
+        // this device made): taken over without a listing (D146 amended).
+        let mut keyed: Vec<(Ino, &RemoteNode)> = Vec::new();
         let dirs: Vec<Ino> = {
             let tree = self.tree.read();
             let mut dirs = Vec::new();
@@ -289,6 +292,14 @@ impl Engine {
                     && tree.knows_remote(ino, node)
                 {
                     echoes += 1;
+                    if node.key_material.is_some()
+                        && tree
+                            .get(ino)
+                            .and_then(|known| known.remote.as_ref())
+                            .is_some_and(|known| known.key_material.is_none())
+                    {
+                        keyed.push((ino, node));
+                    }
                     continue;
                 }
                 if let (Some(known), Some(node)) = (local.and_then(|ino| tree.get(ino)), node) {
@@ -323,6 +334,17 @@ impl Engine {
             }
             listing_order(dirs, &moves)
         };
+        if !keyed.is_empty() {
+            let changed: Vec<Ino> = {
+                let mut tree = self.tree.write();
+                keyed
+                    .into_iter()
+                    .filter(|(ino, node)| tree.set_key_state(*ino, node))
+                    .map(|(ino, _)| ino)
+                    .collect()
+            };
+            self.persist(&changed);
+        }
         let count = |kind| events.iter().filter(|event| event.kind == kind).count();
         tracing::info!(
             events = events.len(),

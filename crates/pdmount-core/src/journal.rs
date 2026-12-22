@@ -24,6 +24,9 @@
 //!   died is recognized by its SHA-1 and adopted instead of uploaded again.
 //!
 //! Parked state lives in RAM; parked entries are retried at the next mount.
+//! So does the node that refused an entry's write (D132, D146 amended): an
+//! accept of that node retries the entry (M7.0.7c); after a restart the
+//! entry's next step finds the refusal again, if it still holds.
 //! The time an entry was queued is the exception: it is kept in the store
 //! (`queued`, D105) so that `status` counts an entry's age across restarts.
 //! A local change retries an automatic park but not one made with
@@ -32,7 +35,7 @@
 use crate::cache::Priority;
 use crate::config::{MetaRevisionPolicy, UploadConfig};
 use crate::conflicts::{ConflictKind, ConflictNote};
-use crate::engine::Engine;
+use crate::engine::{Engine, KeyUse, WriteRefused};
 use crate::errors::{CoreError, Result};
 use crate::lock_order::{self, Rank};
 use crate::metrics::{Metrics, check_not_hot};
@@ -126,6 +129,10 @@ struct Entry {
     /// The tree's write access is withdrawn (D114): no step starts, and an
     /// entry that would take one is parked with this reason.
     hold: Option<String>,
+    /// Parked because the tree refused its write (D132): the node whose
+    /// signatures refused it, so that an accept of it retries the entry
+    /// (D146 amended). Set only with that park, and gone with it.
+    refused_by: Option<LinkId>,
 }
 
 impl Entry {
@@ -150,6 +157,7 @@ impl Entry {
             step_generation: 0,
             waited_into: false,
             hold: None,
+            refused_by: None,
         }
     }
 
@@ -162,6 +170,7 @@ impl Entry {
     fn changed(&mut self) {
         if !self.user_parked {
             self.parked = self.hold.clone();
+            self.refused_by = None;
         }
         self.waits = 0;
         self.waited_into = false;
@@ -172,6 +181,17 @@ impl Entry {
     fn park(&mut self, reason: String) {
         if !self.user_parked {
             self.parked = Some(self.hold.clone().unwrap_or(reason));
+            self.refused_by = None;
+        }
+    }
+
+    /// [`Self::park`] for a write the tree refused because of `link`'s
+    /// signatures; remembered only when that is the reason it is parked
+    /// with (not the user's or a hold's, which have their own way out).
+    fn park_refused(&mut self, reason: String, link: LinkId) {
+        self.park(reason);
+        if !self.user_parked && self.hold.is_none() {
+            self.refused_by = Some(link);
         }
     }
 
@@ -899,6 +919,31 @@ impl Journal {
         self.progress.notify_waiters();
     }
 
+    /// Parks an entry whose write the tree refused because of `link`'s
+    /// signatures (D132): [`Self::retry_refused_by`] retries it.
+    fn park_refused(&self, ino: Ino, reason: String, link: LinkId) {
+        let mut state = self.state.lock();
+        if let Some(entry) = state.entries.get_mut(&ino) {
+            entry.in_flight = false;
+            entry.park_refused(reason, link);
+        }
+        drop(state);
+        self.progress.notify_waiters();
+    }
+
+    /// The entries parked because the tree refused their write for
+    /// `link`'s signatures (D146 amended), which an accept of it retries
+    /// ([`Engine::retry_refused_by`]).
+    pub(crate) fn refused_by(&self, link: &LinkId) -> Vec<Ino> {
+        let state = self.state.lock();
+        state
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.parked.is_some() && entry.refused_by.as_ref() == Some(link))
+            .map(|(&ino, _)| ino)
+            .collect()
+    }
+
     pub(crate) fn wake(&self) {
         self.wake.notify_one();
     }
@@ -932,6 +977,7 @@ impl Journal {
                 if let Some(entry) = state.entries.get_mut(ino) {
                     entry.parked = None;
                     entry.user_parked = false;
+                    entry.refused_by = None;
                     entry.attempts = 0;
                     entry.replans = 0;
                     entry.waits = 0;
@@ -954,6 +1000,7 @@ impl Journal {
                 if let Some(entry) = state.entries.get_mut(ino) {
                     entry.parked = Some(USER_PARK_REASON.to_owned());
                     entry.user_parked = true;
+                    entry.refused_by = None;
                     entry.generation += 1;
                 }
             }
@@ -1521,6 +1568,23 @@ impl Engine {
                 tracing::warn!(ino, reason, "step parked");
                 self.journal.park(ino, reason);
             }
+            Err(UploadError::Refused(refused)) => self.step_refused(ino, refused),
+        }
+    }
+
+    /// Parks an entry whose write the tree refused (D132), with the node
+    /// that refused it, which an accept retries it for (D146 amended). An
+    /// accept made between the refusal and the park found nothing parked to
+    /// retry: when the node no longer refuses, the entry is retried here.
+    fn step_refused(&self, ino: Ino, refused: WriteRefused) {
+        let WriteRefused { reason, link } = refused;
+        tracing::warn!(ino, reason, "step parked");
+        self.journal.park_refused(ino, reason, link.clone());
+        if self
+            .write_refusal(&[(link.clone(), KeyUse::Itself)])
+            .is_none()
+        {
+            self.retry_refused_by(&link);
         }
     }
 
@@ -1556,7 +1620,16 @@ impl Engine {
         mtime: SystemTime,
     ) -> std::result::Result<(), UploadError> {
         check_not_hot(&self.metrics, "create_folder");
-        match self.backend.create_folder(&parent, &name, mtime).await {
+        let (into, named) = (&parent, &name);
+        let created = self
+            .keyed_write(&[(parent.clone(), KeyUse::Into)], move |keys| async move {
+                self.backend
+                    .create_folder_with_keys(into, named, mtime, &keys)
+                    .await
+            })
+            .await
+            .map_err(|refused| self.refused_write(ino, refused))?;
+        match created {
             Ok(link) => {
                 self.bind_folder(
                     ino,
@@ -1571,6 +1644,9 @@ impl Engine {
                         sha1: None,
                         name_hash: None,
                         unverified: None,
+                        // Unknown until the folder is decoded: its
+                        // event's echo or a listing (D146 amended).
+                        key_material: None,
                     },
                 );
                 Ok(())
@@ -1583,6 +1659,19 @@ impl Engine {
             Err(BackendError::NotFound) => Err(self.parent_vanished(&parent).await),
             Err(error) => Err(error.into()),
         }
+    }
+
+    /// A write the tree refuses (D132, D146 amended): nothing was sent; the
+    /// node's next `close` or `fsync` answers EACCES, and the entry is
+    /// parked with the reason until an accept of the node that refused it,
+    /// a change, `queue retry` or the next mount (after an accept, it then
+    /// goes through).
+    fn refused_write(&self, ino: Ino, refused: WriteRefused) -> UploadError {
+        if let Some(node) = self.tree.write().get_mut(ino) {
+            node.deferred_error = Some(nix::libc::EACCES);
+        }
+        self.persist(&[ino]);
+        UploadError::Refused(refused)
     }
 
     /// Records the remote folder behind a folder created locally.
@@ -1644,11 +1733,18 @@ impl Engine {
             drop(tree);
             self.persist(&[ino]);
         }
-        match self
-            .backend
-            .rename(&link, new_parent.as_ref(), &name, hash.as_ref())
+        let mut uses = vec![(link.clone(), KeyUse::Itself)];
+        uses.extend(target.clone().map(|parent| (parent, KeyUse::Into)));
+        let (node, into, named, precondition) = (&link, new_parent.as_ref(), &name, hash.as_ref());
+        let renamed = self
+            .keyed_write(&uses, move |keys| async move {
+                self.backend
+                    .rename_with_keys(node, into, named, precondition, &keys)
+                    .await
+            })
             .await
-        {
+            .map_err(|refused| self.refused_write(ino, refused))?;
+        match renamed {
             Ok(()) => {}
             Err(BackendError::NameConflict) => {
                 // The hash went stale between the look and the rename.
@@ -1954,11 +2050,23 @@ impl Engine {
         let moved = (&fresh.parent_link_id, &fresh.name) != (&known.parent_link, &known.name);
         if !moved {
             let hash = fresh.name_hash.clone().or_else(|| known.name_hash.clone());
-            match self
-                .backend
-                .rename(&fresh.link_id, None, &name, hash.as_ref())
+            let mut uses = vec![(fresh.link_id.clone(), KeyUse::Itself)];
+            uses.extend(
+                known
+                    .parent_link
+                    .clone()
+                    .map(|parent| (parent, KeyUse::Into)),
+            );
+            let (node, named, precondition) = (&fresh.link_id, &name, hash.as_ref());
+            let renamed = self
+                .keyed_write(&uses, move |keys| async move {
+                    self.backend
+                        .rename_with_keys(node, None, named, precondition, &keys)
+                        .await
+                })
                 .await
-            {
+                .map_err(|refused| self.refused_write(ino, refused))?;
+            match renamed {
                 Ok(()) => {}
                 // Gone: the next look finishes the entry.
                 Err(BackendError::NotFound) => return Err(UploadError::Replan),
@@ -2175,6 +2283,7 @@ impl Engine {
                 tracing::warn!(ino, reason, "upload parked");
                 self.journal.park(ino, reason);
             }
+            Err(UploadError::Refused(refused)) => self.step_refused(ino, refused),
             // The tree changed under the upload: look at the node again.
             Err(UploadError::Replan) => self.journal.replanned(ino),
         }
@@ -2213,6 +2322,7 @@ impl Engine {
             Ok(snapshot) => Ok((snapshot.path, snapshot.mode, snapshot.mtime)),
             Err(UploadError::Backend(error)) => Err(error.to_string()),
             Err(UploadError::Park(reason)) => Err(reason),
+            Err(UploadError::Refused(refused)) => Err(refused.reason),
             Err(UploadError::Replan) => Err("the file changed while it was read".into()),
         }
     }
@@ -2299,7 +2409,18 @@ impl Engine {
         let uploaded = match target {
             Target::New { parent, name } => {
                 check_not_hot(&self.metrics, "upload_new");
-                match self.backend.upload_new(parent, name, source, meta).await {
+                let uploaded = self
+                    .keyed_write(&[(parent.clone(), KeyUse::Into)], |keys| {
+                        let (source, meta) = (source.clone(), meta.clone());
+                        async move {
+                            self.backend
+                                .upload_new_with_keys(parent, name, source, meta, &keys)
+                                .await
+                        }
+                    })
+                    .await
+                    .map_err(|refused| self.refused_write(ino, refused))?;
+                match uploaded {
                     Ok((link, rev)) => Uploaded {
                         link,
                         rev,
@@ -2334,11 +2455,18 @@ impl Engine {
                         "the remote file has no revision to build on".into(),
                     ))?;
                     check_not_hot(&self.metrics, "upload_revision");
-                    match self
-                        .backend
-                        .upload_revision(link, &base, source, meta)
+                    let uploaded = self
+                        .keyed_write(&[(link.clone(), KeyUse::Itself)], |keys| {
+                            let (source, meta, base) = (source.clone(), meta.clone(), &base);
+                            async move {
+                                self.backend
+                                    .upload_revision_with_keys(link, base, source, meta, &keys)
+                                    .await
+                            }
+                        })
                         .await
-                    {
+                        .map_err(|refused| self.refused_write(ino, refused))?;
+                    match uploaded {
                         Ok(rev) => Some(rev),
                         // Layer 3 of §10.4: the revision moved on after the
                         // pre-check, or another client's draft is open.
@@ -2886,6 +3014,12 @@ impl Engine {
                 let _ = std::fs::remove_file(&snapshot.path);
                 return Err(false);
             }
+            // A new revision keeps the file's key material (D146).
+            let key_material = tree
+                .get(ino)
+                .and_then(|node| node.remote.as_ref())
+                .filter(|remote| revision && remote.link == uploaded.link)
+                .and_then(|remote| remote.key_material.clone());
             tree.set_remote(
                 ino,
                 Some(RemoteState {
@@ -2899,6 +3033,7 @@ impl Engine {
                     sha1: Some(snapshot.sha1),
                     name_hash: uploaded.name_hash.clone(),
                     unverified: None,
+                    key_material,
                 }),
             );
             let Some(node) = tree.get_mut(ino) else {
@@ -3205,7 +3340,17 @@ impl Engine {
                 return Ok(());
             }
             if parked {
-                return Err(CoreError::Errno(nix::libc::EIO));
+                // The error the step that parked it deferred (EACCES for a
+                // refused write, D146 amended; ENOSPC, EFBIG), else EIO.
+                let errno = self
+                    .tree
+                    .write()
+                    .get_mut(ino)
+                    .and_then(|node| node.deferred_error.take());
+                if errno.is_some() {
+                    self.persist(&[ino]);
+                }
+                return Err(CoreError::Errno(errno.unwrap_or(nix::libc::EIO)));
             }
             if Instant::now() >= deadline {
                 return Err(CoreError::Timeout);
@@ -3227,6 +3372,9 @@ struct Uploaded {
 enum UploadError {
     Backend(BackendError),
     Park(String),
+    /// The tree refused the write (D132): parked with the node that
+    /// refused it.
+    Refused(WriteRefused),
     /// The node changed under the upload (a conflict was settled, the
     /// remote file moved on): nothing failed, look at the node again.
     Replan,
@@ -3624,6 +3772,44 @@ mod tests {
             .collect();
         assert_eq!(ready, [1], "planned again");
         assert!(!journal.start(1), "another step waits for the hold");
+        assert_eq!(journal.parked(), [(1, HOLD.to_owned())]);
+    }
+
+    /// An accept retries the entries its node refused (M7.0.7c): those
+    /// parked for that link, not for another link, not one parked again
+    /// since for another reason, by the user or under a hold.
+    #[test]
+    fn an_accept_retries_only_the_entries_its_node_refused() {
+        let (a, b) = (LinkId::new("a"), LinkId::new("b"));
+        let refused = |journal: &Journal, ino: Ino, link: &LinkId| {
+            journal.touch(ino);
+            assert!(journal.start(ino));
+            journal.park_refused(ino, "refused: a".into(), link.clone());
+        };
+        let journal = Journal::new(&UploadConfig::default());
+        refused(&journal, 1, &a);
+        refused(&journal, 2, &b);
+        refused(&journal, 3, &a);
+        journal.park_by_user(&[3]);
+        refused(&journal, 4, &a);
+        journal.touch_content(4);
+        assert!(journal.start(4), "a change retries it");
+        assert!(journal.failed(4, &BackendError::QuotaExceeded));
+        assert_eq!(journal.refused_by(&a), [1]);
+        journal.retry(&[1]);
+        assert!(journal.refused_by(&a).is_empty(), "a retry drops the link");
+        assert!(journal.start(1), "retried and forced");
+        let parked: Vec<Ino> = journal.parked().into_iter().map(|(ino, _)| ino).collect();
+        assert_eq!(parked, [2, 3, 4]);
+
+        // A refusal under a hold is parked with the hold, which lifting
+        // retries; the accept does not.
+        let journal = Journal::new(&UploadConfig::default());
+        journal.touch(1);
+        assert!(journal.start(1));
+        journal.hold_all(HOLD);
+        journal.park_refused(1, "refused: a".into(), a.clone());
+        assert!(journal.refused_by(&a).is_empty());
         assert_eq!(journal.parked(), [(1, HOLD.to_owned())]);
     }
 

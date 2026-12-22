@@ -65,9 +65,10 @@ use crate::photos::{
 };
 use crate::shared::{CorePage, DegradedShare, ShareRole, SharedEntry, SharedListing, SharedWithMe};
 use crate::{
-    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventKind, EventPage, FileMeta, LinkId,
-    Listing, NameHash, NodeKind, NodeLookup, RemoteEvent, RemoteNode, Result, RevisionId,
-    RevisionMeta, SignaturePart, StorageInfo, Unverified, UploadSource,
+    AccountInfo, Backend, BackendError, BlockInfo, EventId, EventKind, EventPage, FileMeta,
+    KeyMaterial, KnownKeys, LinkId, Listing, NameHash, NodeKind, NodeLookup, RemoteEvent,
+    RemoteNode, Result, RevisionId, RevisionMeta, SignaturePart, StorageInfo, Unverified,
+    UploadSource,
 };
 use bytes::Bytes;
 use parking_lot::Mutex;
@@ -563,6 +564,12 @@ pub enum FakeChange {
     Trashed { link: LinkId },
 }
 
+/// The signer a signature that does not verify claims; `None`: anonymous.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct ClaimedSigner {
+    signer: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Revision {
     id: RevisionId,
@@ -579,6 +586,11 @@ struct Revision {
     /// Creation order (the id counter at creation).
     #[serde(default)]
     seq: u64,
+    /// Extended attributes whose signature "does not verify"
+    /// ([`FakeBackend::set_unverified`] of [`SignaturePart::Content`], D144),
+    /// with the signer they claim; a new revision has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unverified: Option<ClaimedSigner>,
     /// Held in memory by in-memory fakes; persisted fakes read
     /// `blobs/<id>` instead.
     #[serde(skip)]
@@ -605,10 +617,16 @@ struct Node {
     /// everywhere else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     photo: Option<FakePhoto>,
-    /// Signatures that "do not verify" ([`FakeBackend::set_unverified`]):
-    /// the part (`name`, `key`, `content key`) and its claimed signer.
+    /// Signatures of the link that "do not verify"
+    /// ([`FakeBackend::set_unverified`]): the part (`name`, `key`) and its
+    /// claimed signer. The content's is on the revision (D144).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     unverified: BTreeMap<String, Option<String>>,
+    /// How many times the node's key material was swapped
+    /// ([`FakeBackend::rekey`]): with the link, what the fake's digest of
+    /// its key material covers (D146).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    keys: u64,
 }
 
 /// What the timeline knows of a photo (M5.13).
@@ -709,22 +727,54 @@ impl Node {
             name_hash: Some(name_hash(&self.name)),
             trashed: self.trashed,
             unverified: self.unverified(),
+            key_material: Some(KeyMaterial::new(self.key_material())),
         }
     }
 
-    /// The failed signatures as the adapter reports them (D132).
+    /// The failed signatures as the adapter reports them (D132, D144): the
+    /// link's, and the content's of the active revision.
     fn unverified(&self) -> Option<Unverified> {
+        let active = self.active();
         let failed: Vec<(SignaturePart, Option<&str>)> = self
             .unverified
             .iter()
             .filter_map(|(part, signer)| Some((SignaturePart::parse(part)?, signer.as_deref())))
+            .chain(active.and_then(|revision| {
+                let claimed = revision.unverified.as_ref()?;
+                Some((SignaturePart::Content, claimed.signer.as_deref()))
+            }))
             .collect();
-        Unverified::of(&self.link, &self.name, &failed)
+        if failed.is_empty() {
+            return None;
+        }
+        Unverified::of(
+            &self.link,
+            &self.name,
+            active.map(|revision| &revision.id),
+            &self.key_material(),
+            &failed,
+        )
+    }
+
+    /// The fake's digest of the node's key material, in hex, as the fork's
+    /// `key_material_digest` (P27, D146): it follows a swap of the keys
+    /// ([`FakeBackend::rekey`]), not the name, the parent or the revisions.
+    fn key_material(&self) -> String {
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"pdmount-fake/node-key-material/v1\0");
+        hasher.update(self.link.as_str().as_bytes());
+        hasher.update([0, self.kind as u8]);
+        hasher.update(self.keys.to_be_bytes());
+        hex::encode(hasher.finalize())
     }
 }
 
 fn yes() -> bool {
     true
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 fn name_hash(name: &str) -> NameHash {
@@ -902,6 +952,7 @@ impl State {
                 volume: None,
                 photo: None,
                 unverified: BTreeMap::new(),
+                keys: 0,
             },
         );
         Self {
@@ -1089,6 +1140,28 @@ impl State {
         }
     }
 
+    /// As the fork checks a write's nodes (P27, D146 amended): each of
+    /// `nodes` that `keys` expects other key material of fails the write
+    /// before anything is written, with the node as a fresh decode shows it
+    /// (none when it is degraded).
+    fn check_keys(&self, keys: &KnownKeys, nodes: &[&LinkId]) -> Result<()> {
+        for &link in nodes {
+            let Some(expected) = keys.get(link) else {
+                continue;
+            };
+            let Ok(node) = self.node(link) else {
+                continue;
+            };
+            if node.key_material() != expected.as_str() {
+                return Err(BackendError::KeyMaterialChanged {
+                    node: link.clone(),
+                    fresh: (!self.degraded.contains(link)).then(|| Box::new(node.to_remote())),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn ensure_quota(&self, extra: u64) -> Result<()> {
         if self.used + extra > self.quota_max {
             Err(BackendError::QuotaExceeded)
@@ -1251,6 +1324,7 @@ impl State {
             volume: Some(PHOTOS_VOLUME.to_owned()),
             photo: None,
             unverified: BTreeMap::new(),
+            keys: 0,
         });
         self.touch(&link);
         link
@@ -1390,6 +1464,7 @@ impl State {
             client_uid: client.uid.clone(),
             sha1_claimed: client.claims_sha1,
             seq: self.next_id,
+            unverified: None,
             content,
         };
         Ok((id, revision))
@@ -1887,7 +1962,9 @@ impl FakeBackend {
     /// P27, D132), claimed by `signer` (`None`: anonymous), or with
     /// `failed = false` as one that does; persisted, and announced with an
     /// event as a change of the node's metadata. A rename by a client signs
-    /// the new name, which then verifies.
+    /// the new name, which then verifies. [`SignaturePart::Content`] marks
+    /// the file's active revision (D144): a new revision is signed by its
+    /// uploader and verifies; a folder has no content to mark.
     pub fn set_unverified(
         &self,
         link: &LinkId,
@@ -1896,9 +1973,19 @@ impl FakeBackend {
         signer: Option<&str>,
     ) -> Result<()> {
         self.with_state(|s| {
-            s.node(link)?;
+            if s.node(link)?.active().is_none() && part == SignaturePart::Content {
+                return Err(BackendError::Other(format!(
+                    "{link} has no content to mark"
+                )));
+            }
             s.update_node(link, |entry| {
-                if failed {
+                if part == SignaturePart::Content {
+                    if let Some(active) = entry.revisions.last_mut() {
+                        active.unverified = failed.then(|| ClaimedSigner {
+                            signer: signer.map(str::to_owned),
+                        });
+                    }
+                } else if failed {
                     entry
                         .unverified
                         .insert(part.as_str().to_owned(), signer.map(str::to_owned));
@@ -1908,6 +1995,43 @@ impl FakeBackend {
             });
             s.touch(link);
             s.push_event(EventKind::UpdateMetadata, link);
+            Ok(())
+        })
+    }
+
+    /// The fake's digest of `link`'s key material (D146), for tests.
+    #[cfg(test)]
+    fn key_material_of(&self, link: &LinkId) -> String {
+        self.state.lock().nodes[link].key_material()
+    }
+
+    /// Swaps `link`'s key material, as a server that replaces the node key
+    /// (and a file's content key or a folder's hash key) with new signatures
+    /// under the same claimed signers (D132's key-swap gap, D146): the marks
+    /// of [`FakeBackend::set_unverified`] stay, and the fake's digest of
+    /// the key material, which the `key` part's digest covers, changes.
+    /// Persisted, and announced with an event as a change of the node's
+    /// metadata.
+    pub fn rekey(&self, link: &LinkId) -> Result<()> {
+        self.rekey_with(link, true)
+    }
+
+    /// [`FakeBackend::rekey`] without an event, as a server that swaps the
+    /// keys and tells no client (D146 amended): a daemon sees it at its
+    /// next listing of the node, or when a write that expects the old key
+    /// material fails ([`BackendError::KeyMaterialChanged`]).
+    pub fn rekey_quietly(&self, link: &LinkId) -> Result<()> {
+        self.rekey_with(link, false)
+    }
+
+    fn rekey_with(&self, link: &LinkId, event: bool) -> Result<()> {
+        self.with_state(|s| {
+            s.node(link)?;
+            s.update_node(link, |entry| entry.keys += 1);
+            s.touch(link);
+            if event {
+                s.push_event(EventKind::UpdateMetadata, link);
+            }
             Ok(())
         })
     }
@@ -1985,6 +2109,7 @@ impl FakeBackend {
                 volume: (volume != MAIN_VOLUME).then(|| volume.clone()),
                 photo: None,
                 unverified: BTreeMap::new(),
+                keys: 0,
             });
             s.touch(&link);
             s.push_event(EventKind::Create, &link);
@@ -2112,6 +2237,7 @@ impl FakeBackend {
                     thumbnail: Some(FakeThumbnail::DEFAULT),
                 }),
                 unverified: BTreeMap::new(),
+                keys: 0,
             });
             s.touch(&link);
             s.push_event(EventKind::Create, &link);
@@ -2734,12 +2860,13 @@ impl Backend for FakeBackend {
             .await
     }
 
-    async fn upload_new(
+    async fn upload_new_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<(LinkId, RevisionId)> {
         let _in_flight = self.links.uploads.enter();
         let staged = self.stage(source).await?;
@@ -2748,6 +2875,7 @@ impl Backend for FakeBackend {
         self.with_state(|s| {
             s.folder(parent)?;
             s.check_write(&self.user(s), parent)?;
+            s.check_keys(keys, &[parent])?;
             s.ensure_name_free(parent, name, None)
         })?;
         self.send_blocks(&profile, staged.size).await;
@@ -2771,6 +2899,7 @@ impl Backend for FakeBackend {
                 volume: None,
                 photo: None,
                 unverified: BTreeMap::new(),
+                keys: 0,
             });
             s.touch(&link);
             s.push_event(EventKind::Create, &link);
@@ -2782,12 +2911,13 @@ impl Backend for FakeBackend {
         })
     }
 
-    async fn upload_revision(
+    async fn upload_revision_with_keys(
         &self,
         file: &LinkId,
         base: &RevisionId,
         source: UploadSource,
         meta: FileMeta,
+        keys: &KnownKeys,
     ) -> Result<RevisionId> {
         let _in_flight = self.links.uploads.enter();
         let staged = self.stage(source).await?;
@@ -2799,6 +2929,7 @@ impl Backend for FakeBackend {
                 return Err(BackendError::Other(format!("{file} is not a file")));
             }
             s.check_write(&self.user(s), file)?;
+            s.check_keys(keys, &[file])?;
             let current = node.active().map(|r| r.id.clone());
             if current.as_ref() != Some(base) {
                 return Err(BackendError::RevisionConflict { current });
@@ -2825,17 +2956,19 @@ impl Backend for FakeBackend {
         })
     }
 
-    async fn create_folder(
+    async fn create_folder_with_keys(
         &self,
         parent: &LinkId,
         name: &str,
         mtime: SystemTime,
+        keys: &KnownKeys,
     ) -> Result<LinkId> {
         self.checkpoint(FakePoint::CreateFolderBeforeCommit).await;
         self.enter(FakeOp::CreateFolder, 1).await?;
         self.with_state(|s| {
             s.folder(parent)?;
             s.check_write(&self.user(s), parent)?;
+            s.check_keys(keys, &[parent])?;
             s.ensure_name_free(parent, name, None)?;
             let link = LinkId::new(s.new_id("link-"));
             s.put_node(Node {
@@ -2850,6 +2983,7 @@ impl Backend for FakeBackend {
                 volume: None,
                 photo: None,
                 unverified: BTreeMap::new(),
+                keys: 0,
             });
             s.touch(&link);
             s.push_event(EventKind::Create, &link);
@@ -2861,12 +2995,13 @@ impl Backend for FakeBackend {
         })
     }
 
-    async fn rename(
+    async fn rename_with_keys(
         &self,
         node: &LinkId,
         new_parent: Option<&LinkId>,
         new_name: &str,
         expected: Option<&NameHash>,
+        keys: &KnownKeys,
     ) -> Result<()> {
         self.checkpoint(FakePoint::RenameBeforeCommit).await;
         self.enter(FakeOp::Rename, 1).await?;
@@ -2891,6 +3026,7 @@ impl Backend for FakeBackend {
             let user = self.user(s);
             s.check_write(&user, node)?;
             s.check_write(&user, &parent)?;
+            s.check_keys(keys, &[node, &parent])?;
             if s.is_descendant(&parent, node) || s.volume_of(&parent) != s.volume_of(node) {
                 return Err(BackendError::InvalidMove);
             }
@@ -4129,16 +4265,293 @@ mod tests {
             .expect("get")
             .remove(0);
         let found = node.expect("node").unverified.expect("still unverified");
-        assert_eq!(
-            found.parts(),
-            [SignaturePart::Key, SignaturePart::ContentKey]
-        );
-        for part in [SignaturePart::Key, SignaturePart::ContentKey] {
+        assert_eq!(found.parts(), [SignaturePart::Key, SignaturePart::Content]);
+        for part in [SignaturePart::Key, SignaturePart::Content] {
             fake.set_unverified(&file, part, false, None)
                 .expect("clear");
         }
         let node = fake.get_nodes(&[file]).await.expect("get").remove(0);
         assert_eq!(node.expect("node").unverified, None);
+    }
+
+    /// D144: the content's mark is the active revision's: its digest covers
+    /// the revision, a new revision (signed by its uploader) verifies, and a
+    /// folder has none.
+    #[tokio::test]
+    async fn an_unverified_content_is_the_active_revisions() {
+        let fake = FakeBackend::new();
+        let root = root(&fake).await;
+        let (file, r1) = fake
+            .upload_new(&root, "f", bytes(b"v1"), meta())
+            .await
+            .expect("upload");
+        fake.set_unverified(&file, SignaturePart::Content, true, Some("x@example.test"))
+            .expect("mark");
+        let get = |link: LinkId| {
+            let fake = &fake;
+            async move {
+                fake.get_nodes(&[link])
+                    .await
+                    .expect("get")
+                    .remove(0)
+                    .expect("node")
+            }
+        };
+        let found = get(file.clone()).await.unverified.expect("unverified");
+        assert_eq!(found.parts(), [SignaturePart::Content]);
+        let keys = fake.key_material_of(&file);
+        let expected = Unverified::of(
+            &file,
+            "f",
+            Some(&r1),
+            &keys,
+            &[(SignaturePart::Content, Some("x@example.test"))],
+        )
+        .expect("failure");
+        assert_eq!(found, expected);
+
+        let r2 = fake
+            .upload_revision(&file, &r1, bytes(b"v2"), meta())
+            .await
+            .expect("upload");
+        assert_eq!(
+            get(file.clone()).await.unverified,
+            None,
+            "a new revision verifies"
+        );
+        fake.set_unverified(&file, SignaturePart::Content, true, Some("x@example.test"))
+            .expect("mark again");
+        let again = get(file.clone()).await.unverified.expect("unverified");
+        assert_ne!(
+            again.digest, found.digest,
+            "another revision, another digest"
+        );
+        assert_eq!(
+            again,
+            Unverified::of(
+                &file,
+                "f",
+                Some(&r2),
+                &keys,
+                &[(SignaturePart::Content, Some("x@example.test"))],
+            )
+            .expect("failure")
+        );
+
+        let folder = fake
+            .create_folder(&root, "d", UNIX_EPOCH)
+            .await
+            .expect("mkdir");
+        assert!(
+            fake.set_unverified(&folder, SignaturePart::Content, true, None)
+                .is_err()
+        );
+    }
+
+    /// D146: a swap of a node's key material keeps its marks and changes
+    /// the `key` part's digest, persisted and announced; a rename, a move
+    /// or a new revision leaves the fake's key material as it is.
+    /// D146 amended: a quiet rekey sends no event; each write that expects
+    /// the old key material of a node it uses fails before anything is
+    /// written, naming the node with a fresh decode of it; with the current
+    /// key material, or none expected, it goes through; a node the
+    /// expectation leaves out is not checked.
+    #[tokio::test]
+    async fn writes_expecting_old_key_material_fail_before_anything_is_written() {
+        let fake = FakeBackend::new();
+        let root = root(&fake).await;
+        let folder = fake
+            .create_folder(&root, "d", UNIX_EPOCH)
+            .await
+            .expect("mkdir");
+        let (file, r1) = fake
+            .upload_new(&folder, "f", bytes(b"v1"), meta())
+            .await
+            .expect("upload");
+        let known = |link: &LinkId| {
+            let fake = fake.clone();
+            let link = link.clone();
+            async move {
+                fake.get_nodes(std::slice::from_ref(&link))
+                    .await
+                    .expect("get")[0]
+                    .clone()
+                    .expect("node")
+                    .key_material
+                    .expect("key material")
+            }
+        };
+        let (old_folder, old_file) = (known(&folder).await, known(&file).await);
+        let cursor = fake.latest_event_id().await.expect("cursor");
+        fake.rekey_quietly(&folder).expect("rekey");
+        fake.rekey_quietly(&file).expect("rekey");
+        let page = fake.poll_events(&cursor).await.expect("events");
+        assert!(page.events.is_empty(), "quiet: {:?}", page.events);
+        let (new_folder, new_file) = (known(&folder).await, known(&file).await);
+        assert_ne!(old_folder, new_folder);
+
+        let old = KnownKeys::none()
+            .with(&folder, Some(&old_folder))
+            .with(&file, Some(&old_file));
+        let changed = |result: BackendError, link: &LinkId, key_material: &KeyMaterial| match result
+        {
+            BackendError::KeyMaterialChanged { node, fresh } => {
+                assert_eq!(&node, link);
+                let fresh = fresh.expect("decoded again");
+                assert_eq!(&fresh.link_id, link);
+                assert_eq!(fresh.key_material.as_ref(), Some(key_material));
+            }
+            other => panic!("not refused: {other:?}"),
+        };
+        let state = || {
+            let fake = fake.clone();
+            let (root, folder) = (root.clone(), folder.clone());
+            async move {
+                let names = |nodes: Vec<RemoteNode>| {
+                    let mut names: Vec<(String, Option<RevisionId>)> = nodes
+                        .into_iter()
+                        .map(|node| (node.name, node.active_revision))
+                        .collect();
+                    names.sort();
+                    names
+                };
+                (
+                    fake.latest_event_id().await.expect("cursor"),
+                    names(fake.list_children(&root).await.expect("root")),
+                    names(fake.list_children(&folder).await.expect("folder")),
+                )
+            }
+        };
+        let before = state().await;
+        changed(
+            fake.create_folder_with_keys(&folder, "sub", UNIX_EPOCH, &old)
+                .await
+                .expect_err("create"),
+            &folder,
+            &new_folder,
+        );
+        changed(
+            fake.upload_new_with_keys(&folder, "g", bytes(b"g"), meta(), &old)
+                .await
+                .expect_err("upload"),
+            &folder,
+            &new_folder,
+        );
+        changed(
+            fake.upload_revision_with_keys(&file, &r1, bytes(b"v2"), meta(), &old)
+                .await
+                .expect_err("revision"),
+            &file,
+            &new_file,
+        );
+        changed(
+            fake.rename_with_keys(&file, None, "renamed", None, &old)
+                .await
+                .expect_err("rename"),
+            &file,
+            &new_file,
+        );
+        let only_folder = KnownKeys::none().with(&folder, Some(&old_folder));
+        changed(
+            fake.rename_with_keys(&file, None, "renamed", None, &only_folder)
+                .await
+                .expect_err("rename in the folder"),
+            &folder,
+            &new_folder,
+        );
+        changed(
+            fake.rename_with_keys(&file, Some(&root), "moved", None, &old)
+                .await
+                .expect_err("move"),
+            &file,
+            &new_file,
+        );
+        assert_eq!(state().await, before, "nothing was written");
+
+        // The node moved out of: not used, not checked.
+        fake.rename_with_keys(&file, Some(&root), "moved", None, &only_folder)
+            .await
+            .expect("move out of the folder");
+        let current = KnownKeys::none()
+            .with(&folder, Some(&new_folder))
+            .with(&file, Some(&new_file));
+        fake.rename_with_keys(&file, Some(&folder), "f", None, &current)
+            .await
+            .expect("move back with the current key material");
+        fake.create_folder_with_keys(&folder, "sub", UNIX_EPOCH, &current)
+            .await
+            .expect("create");
+        fake.upload_revision_with_keys(&file, &r1, bytes(b"v2"), meta(), &current)
+            .await
+            .expect("revision");
+        fake.upload_new(&folder, "g", bytes(b"g"), meta())
+            .await
+            .expect("nothing expected");
+    }
+
+    #[tokio::test]
+    async fn a_rekey_changes_the_key_digest_and_nothing_else() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (file, before) = {
+            let fake = FakeBackend::open(dir.path()).expect("open");
+            let root = root(&fake).await;
+            let (file, r1) = fake
+                .upload_new(&root, "f", bytes(b"v1"), meta())
+                .await
+                .expect("upload");
+            fake.set_unverified(&file, SignaturePart::Key, true, Some("x@example.test"))
+                .expect("mark");
+            let keys = fake.key_material_of(&file);
+            let folder = fake
+                .create_folder(&root, "d", UNIX_EPOCH)
+                .await
+                .expect("mkdir");
+            fake.rename(&file, Some(&folder), "g", None)
+                .await
+                .expect("move");
+            fake.upload_revision(&file, &r1, bytes(b"v2"), meta())
+                .await
+                .expect("revision");
+            assert_eq!(fake.key_material_of(&file), keys, "kept");
+            let node = fake
+                .get_nodes(std::slice::from_ref(&file))
+                .await
+                .expect("get");
+            let before = node[0]
+                .clone()
+                .expect("node")
+                .unverified
+                .expect("unverified");
+            assert_eq!(before.parts(), [SignaturePart::Key]);
+
+            let cursor = fake.latest_event_id().await.expect("cursor");
+            fake.rekey(&file).expect("rekey");
+            let page = fake.poll_events(&cursor).await.expect("events");
+            assert!(
+                page.events
+                    .iter()
+                    .any(|e| e.link_id == file && e.kind == EventKind::UpdateMetadata)
+            );
+            assert_ne!(fake.key_material_of(&file), keys);
+            assert!(fake.rekey(&LinkId::new("missing")).is_err());
+            (file, before)
+        };
+        let fake = FakeBackend::open(dir.path()).expect("reopen");
+        let node = fake
+            .get_nodes(std::slice::from_ref(&file))
+            .await
+            .expect("get");
+        let after = node[0]
+            .clone()
+            .expect("node")
+            .unverified
+            .expect("unverified");
+        assert_eq!(after.parts(), [SignaturePart::Key], "the mark stays");
+        assert_eq!(after.signer, before.signer);
+        assert!(
+            !after.covered_by(&before.digest),
+            "an accept for the old key material asks again"
+        );
     }
 
     #[tokio::test]

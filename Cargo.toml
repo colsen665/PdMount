@@ -78,8 +78,8 @@ unwrap_used = "warn"
 # The community SDK is used through a patched fork (decisions D002, D089).
 # Patches and their status: docs/sdk-patches.md.
 [patch.crates-io]
-proton-drive-sdk = { git = "https://github.com/colsen665/proton-sdk-rs2", rev = "19cc34de6b519d630b6f01750b93d47e3aa863a5" }
-proton-sdk-rs2 = { git = "https://github.com/colsen665/proton-sdk-rs2", rev = "19cc34de6b519d630b6f01750b93d47e3aa863a5" }
+proton-drive-sdk = { git = "https://github.com/colsen665/proton-sdk-rs2", rev = "488b96d09ff23bae409916b0777cf1ea92e3031f" }
+proton-sdk-rs2 = { git = "https://github.com/colsen665/proton-sdk-rs2", rev = "488b96d09ff23bae409916b0777cf1ea92e3031f" }
 
 [profile.dev]
 panic = "unwind"

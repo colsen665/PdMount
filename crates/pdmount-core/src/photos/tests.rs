@@ -1235,7 +1235,7 @@ async fn an_unverified_photo_is_refused_until_accepted() {
     let fake = FakeBackend::new();
     let link = add(&fake, "IMG_0.jpg", MARCH_2023).await;
     add(&fake, "IMG_1.jpg", MARCH_2023 + DAY).await;
-    fake.set_unverified(&link, SignaturePart::ContentKey, true, None)
+    fake.set_unverified(&link, SignaturePart::Content, true, None)
         .expect("mark");
     let id = {
         let setup = open_tree(&fake, dir.path()).await;
@@ -1254,7 +1254,7 @@ async fn an_unverified_photo_is_refused_until_accepted() {
         let list = tree.signatures_list().await.expect("list");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].path.as_deref(), Some("/2023/03/IMG_0.jpg"));
-        assert_eq!(list[0].parts, ["content key"]);
+        assert_eq!(list[0].parts, ["content"]);
         assert!(list[0].refused);
         assert_eq!(tree.signature_counts(), (1, 1));
         let progress = crate::engine::CheckProgress::default();

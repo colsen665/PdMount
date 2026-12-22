@@ -213,7 +213,7 @@ mod tests {
         std::fs::create_dir_all(&paths.data_dir).expect("mkdir");
         std::fs::write(paths.state_db(), b"db").expect("write");
         std::fs::write(paths.credentials_file(), b"{}").expect("write");
-        reset(&paths, &dir.path().join("mnt"), false)
+        let _ = reset(&paths, &dir.path().join("mnt"), false)
             .await
             .expect("reset");
         assert!(!paths.state_db().exists());
@@ -272,7 +272,7 @@ mod tests {
         assert!(!text.contains("other"), "{text}");
         assert!(tree.join("staging").exists());
 
-        reset(&paths, &mnt, true).await.expect("reset");
+        let _ = reset(&paths, &mnt, true).await.expect("reset");
         assert!(!paths.trees_data_dir().exists());
         let kept: Vec<PathBuf> = std::fs::read_dir(paths.orphaned_dir())
             .expect("orphaned")

@@ -4,7 +4,7 @@
 //! signatures of that state (D132), next to it.
 
 use crate::vfs::{Gens, Ino, NodeRow, RemoteState, ns_to_system_time, system_time_to_ns};
-use pdmount_backend::{LinkId, NameHash, NodeKind, RevisionId, Unverified};
+use pdmount_backend::{KeyMaterial, LinkId, NameHash, NodeKind, RevisionId, Unverified};
 use rusqlite::{Connection, params};
 
 /// Inode numbers stay far below `i64::MAX`; SQLite integers are signed.
@@ -60,8 +60,8 @@ pub fn write_rows(conn: &Connection, rows: &[(Ino, Option<NodeRow>)]) -> rusqlit
     )?;
     let mut upsert_remote = conn.prepare_cached(
         "INSERT OR REPLACE INTO remote(link_id, parent_link, name, name_hash, kind, active_rev, size, mtime_ns,
-             mode, sha1, trashed, seen_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, strftime('%s','now'))",
+             mode, sha1, trashed, seen_at, key_material)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, strftime('%s','now'), ?11)",
     )?;
     for (ino, row) in rows {
         let Some(row) = row else {
@@ -102,6 +102,7 @@ pub fn write_rows(conn: &Connection, rows: &[(Ino, Option<NodeRow>)]) -> rusqlit
                 system_time_to_ns(remote.mtime),
                 remote.mode,
                 remote.sha1.map(|digest| digest.to_vec()),
+                remote.key_material.as_ref().map(KeyMaterial::as_str),
             ])?;
             crate::signatures::write(conn, &remote.link, remote.unverified.as_ref())?;
         }
@@ -148,7 +149,7 @@ pub fn load_rows(conn: &Connection) -> rusqlite::Result<Vec<NodeRow>> {
                 i.local_only, i.deleted, i.content_gen, i.meta_gen, i.uploaded_content_gen,
                 i.uploaded_meta_gen, i.deferred_error,
                 r.link_id, r.parent_link, r.name, r.name_hash, r.active_rev, r.size, r.mtime_ns, r.mode, r.sha1,
-                i.atime_ns, i.remote_newer, s.parts, s.signer, s.digest
+                i.atime_ns, i.remote_newer, s.parts, s.signer, s.digest, r.key_material
          FROM inodes i LEFT JOIN remote r ON r.link_id = i.link_id
               LEFT JOIN signatures s ON s.link_id = r.link_id",
     )?;
@@ -176,6 +177,7 @@ pub fn load_rows(conn: &Connection) -> rusqlite::Result<Vec<NodeRow>> {
                         ),
                         None => None,
                     },
+                    key_material: row.get::<_, Option<String>>(30)?.map(KeyMaterial),
                 }),
                 None => None,
             };
