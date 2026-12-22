@@ -72,7 +72,7 @@ Design docs cite `prefix/file:line` against local sources:
 | `sdk/` | `…/proton-drive-sdk-0.5.1/src/` |
 | `rs2/` | `…/proton-sdk-rs2-0.5.1/src/` |
 | `pdcli/` | `…/pdcli-0.4.0/src/` |
-| `cs/` | `<official SDK checkout>/` at tag `cs/v0.38.0` = `27a92f8c` (contains `js/v0.25.0`; M7.0.9); upstream rewrote its history twice, old hashes in `docs/sdk-parity.md` |
+| `cs/` | `<official SDK checkout>/` at tag `cs/v0.38.0` = `27a92f8c` (has `js/v0.25.0`); old hashes: `docs/sdk-parity.md` |
 
 `sdk/` and `rs2/` cite upstream's published crates, not the fork; patched behaviour is cited as its patch (Pn). Dated
 records (`docs/security/*-review/`, `docs/plans/m3.md`, `docs/plans/m4.md`, `docs/pdcli-evaluation.md`,

@@ -30,5 +30,7 @@
     `docs/handoff-log.md` keeps the sessions' account of when and why each change was made.
   - M5: 37 entries became 20 surviving entries and 17 stubs. See the "Merged from" lines.
   - M6: 12 entries became 10 surviving entries and 2 stubs. See the "Merged from" lines.
+  - M7 so far: 13 entries (D143–D155) became 10 surviving entries and 3 stubs, before the milestone's end by the
+    user's choice (2026-12-22), as M7 waits for upstream; its commits until then became three.
   - Hashes of the milestone's commits cited in documents resolve nowhere once it is published, as with D090.
 - **Refs:** docs/decisions.md (rules at the top); AGENTS.md "Release"; D090.

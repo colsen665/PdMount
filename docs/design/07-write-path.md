@@ -150,7 +150,8 @@ Locally, the rename is always atomic: one in-RAM swap plus one store transaction
   Rules are applied when an entry is created or renamed; a `.pdignore` change reclassifies no existing entry.
 - An uploaded file moved into a local-only folder is not local-only (it has a remote), but nothing inside a local-only
   folder, at any depth, is ever planned (D121; D151 second amendment: also what an uploaded folder moved there holds):
-  it stays at its old remote place, and its later edits are staged and never uploaded.
+  it stays at its old remote place, and its later edits are staged and never uploaded. Its name stays taken on the
+  drive too, so a new file that wants that name there is blocked for as long (D116, a known gap).
   `user.pdmount.state` shows `clean` until it is edited and `pending` after, for as long; it is not in the queue, so
   `pdmount status` does not count it. When a share goes, its staged content is exported as `not-uploaded` (below).
   A rename that takes a node out of every local-only folder (it moves out, or the folder it was in stops being
@@ -172,12 +173,16 @@ Locally, the rename is always atomic: one in-RAM swap plus one store transaction
   folders it reclassified (review round 4).
   One file at a time: every metadata request in background turns, one page of the block listing per turn, and the
   blocks at prefetch priority without one, each block located again in a turn first when its storage URL is too old
-  (D027, D155; 05-low-latency.md §5.3, as pins). Until it ends the
+  (D027, D155; 05-low-latency.md §5.3, as pins). The blocks go into the block cache first, and each staging block is
+  then materialized from there, into that staging only: one that replaced it meanwhile is fetched by the next fetch.
+  Until it ends the
   file reads the revision; a failed fetch is tried again after the journal's backoff once the drive is reachable; a
   revision refused with `NotFound` (trash emptied) is lost: a warning, the file keeps its size and its reads fail, never
-  empty. The rename never waits for the fetch.
+  empty. A file too large to stage (§7.1) is not fetched: a warning, once per start, and it goes on reading the
+  revision. The rename never waits for the fetch.
 - A local-only file renamed to a non-ignored name becomes a normal pending upload. If it is renamed over an existing remote target, it becomes a
-  revision of the target (§7.6). pdcli instead trashed the original (`docs/pdcli-evaluation.md` §2 #4).
+  revision of the target (§7.6). A file the conflict rule kept whose content is not in its staging yet uploads as a new
+  file instead (D151). pdcli instead trashed the original (`docs/pdcli-evaluation.md` §2 #4).
 - Matchers are compiled once per `.pdignore` content generation.
 - **Whose rules (D124):** in My Files, and in a further tree on the user's own volume, the rules are the profile's file
   followed by the tree root's `/.pdignore`. In a tree on another user's volume (every share, 14-cli-socket-operations.md §14.5) only the profile's

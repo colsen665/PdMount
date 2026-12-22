@@ -41,8 +41,10 @@ turn) wait in their own, first come, first served, and only the one at its front
 start. The steps of the event sync stand there directly, and the front guess gives way while one of them waits,
 keeping its place before the other guesses. So a step waits for the steps before it and at most the one turn under
 way, not for the guesses queued; the guesses get few turns while a backlog of events lasts, those in the gaps between
-two steps. A guess is asked again right before its turn would start whether it still needs a request; if not, it
-leaves without spending the spacing. A turn of this gate holds metadata requests only, never a download from storage
+two steps. A guess is asked before it waits, and again right before its turn would start, whether it still needs a
+request; if not, it leaves without spending the spacing. It is not asked at each user request that sends it back to
+wait, since the check may read the store. A turn of this gate holds metadata requests only, never a download from
+storage
 nor a wait for a download permit (D153): block downloads (readahead, small-file prefetch, a pin's blocks, a pending
 marker's block, Photos' thumbnails) are bounded by the download permits (06-read-path.md §6.4) instead, so no turn
 lasts as long as a download. The event sync is not a guess: each of its steps (a poll, a `get_nodes` batch, a listing

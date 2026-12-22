@@ -164,3 +164,18 @@ XDG variables before `dbus-run-session`. `secret-tool` cannot show the D024 hang
   R4 (48 MiB) and G4 (about 45 MiB) must exceed 40 MiB. `STOP_ON=429,fail` stops after a run with a 429 in its own
   log lines or a failed run; restart from there with `SCENARIOS`/`MODES`. `TRASH_MIN_FREE` (1 GiB) empties the trash
   first (D036). About 3 h; G3 and G5 `fresh` take 15–17 min each.
+
+### Interrupted runs and the service tests
+
+- Interrupting `scripts/ci.sh` (Ctrl-C, SIGTERM) ends what it runs in the background, the release build, the test
+  binaries and the scenario lanes, before it gives up its locks (exit 130 or 143 in the test step and the lanes; about
+  10 s when a test hangs); an OpenRC supervisor of a `service` test can outlive it. The test binaries' mounts are detached; the scenarios' mounts and profiles may be left under
+  the lane roots. A `mounted` or `bulk_read` test killed while its own mount has a request in flight can stay behind as
+  an unkillable zombie (a thread in uninterruptible `fuse_check_timeout`, observed on kernel 6.18; without root only a
+  reboot ends it); `ps -eo pid,stat,comm | awk '$2 ~ /^[ZD]/'` lists them. Interrupt the test step only when needed. A
+  plain `cargo test` has the same problem on Ctrl-C.
+- `tests/service.rs` `openrc_a_failed_start_leaves_no_supervisor`: about 1 start in 3 hangs for 120 s and fails
+  ("a supervisor is left") when it starts together with the other test binaries (observed): OpenRC's supervise-daemon
+  does not reap the stand-in daemon that exits at once, and its stop waits. Alone it passed in every run (about 5.5 s).
+  `scripts/ci.sh` therefore starts the `service` binary after the others have ended (`serial_tests`); running it
+  beside them by hand has the same failure.

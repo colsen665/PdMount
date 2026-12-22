@@ -12,8 +12,11 @@ entry. At the end of a session, add its entry at the top of "Session entries" (A
   crate versions are unchanged, so the licence file stays. M7.0.8: one event pass per engine start; the review found that
   the second pass had also retried a failed first poll, so a touch now shortens the wait after a failure (user). M7.0.9:
   the parity report to `cs/v0.38.0`, two High findings in the fork's upstream base (U23, U25), confirmed in the code, not
-  against the server. D147–D151, D154, D155 accepted (user); V-5 of the 2026-11-20 review an accepted risk (user). Next
-  (user): the unpushed commits squashed into three with D143–D155 consolidated, then a push of `master` (asked again).
+  against the server. D147–D151, D154, D155 accepted (user); V-5 of the 2026-11-20 review an accepted risk (user).
+  Then (user) the 105 unpushed commits squashed into three, the fork pin `488b96d` moved into the first, since M7.0.7's code
+  needs it to build; the files equal before and after; originals on `backup/m7-before-squash`. D143–D155 consolidated
+  (D129, before the milestone's end): D153 and D155 merged into D152, D149 into D147; rules that only entries held moved
+  to the design.
 - **Pins and local-only files in paced turns (2026-12-21, worktree `OptimizeContext`, after D154):** D155. A pin's and a
   local-only file's content's metadata requests run in background turns, at most one block page a turn, no turn when a
   block needs no request (`Backend::block_located`); downloads stay in the prefetch slot. User's choices: the 8 min

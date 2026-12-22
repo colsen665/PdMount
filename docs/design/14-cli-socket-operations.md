@@ -212,7 +212,9 @@ that one is ready or already runs. `logout`, `doctor`, `autostart`, `reset` and 
     disconnected the client, or zbus's reader stopped) is made again before a call on it (review round 7): a `Notify`
     on it would fail unwritten yet count as its server's try. An error answer (the server's or the bus's) and a `Notify`
     the send's limits do not let go out fail the send or the close and keep the connection, and with it the listener
-    of the notifications already shown on it (D148). Connections are made outside the lock of the
+    of the notifications already shown on it (D148). A timeout drops both, so the actions of notifications shown on
+    that connection before are lost. After every failed send the next one chooses its bus's route afresh, and a failure
+    on the attached bus checks whether that bus is gone. Connections are made outside the lock of the
     table of connections, so a bus that does not answer holds up no call on another. Every call waits 2 s for its answer
     (`BUS_TIMEOUT`, the connection's method timeout, as the other bus calls) and 2.5 s in all (`BUS_TIMEOUT` and 0.5 s, which
     also bounds a call whose sending stalls). Every timeout counts as one: these two and the timeout errors `Timeout` and
@@ -254,7 +256,9 @@ that one is ready or already runs. `logout`, `doctor`, `autostart`, `reset` and 
     U+FF0F) become U+FFFD, so a name cannot split the text, reorder it ("invoice", U+202E, "fdp.exe" would read
     "invoiceexe.pdf"), hide its end or read as a path (M6.5 V-3); emoji's variation selectors (U+FE00–U+FE0F) stay. U+FFFD
     rather than nothing or a space, so the reader sees that something was there. What a server does with plain text is its
-    own: GNOME Shell and dunst make links of address-like text in a body (M6.5 V-5, open). Its callers: conflicts (10-multi-device-conflicts.md §10.8), slow downloads (below), pending markers of other devices (below) and the
+    own: GNOME Shell and dunst make links of address-like text in a body (M6.5 V-5, accepted: 17-risks.md §17). Its
+    callers: conflicts (10-multi-device-conflicts.md §10.8), slow downloads (below), pending markers of other devices
+    (below) and the
     notices about a further root's share (§14.5). No bus, or no server that owns or can start its name: nothing fails or
     waits, and the first failure is logged once at INFO (later ones at debug level, until a notification goes out). The API for the tasks that act on a
     notification: `send(&Notification) -> Option<Handle>` (summary, body, actions, `replaces`, expiry; the handle is the

@@ -1,85 +1,73 @@
-# D152 — The event sync goes before waiting prefetch, and prefetch takes a turn only for a request
-- **Status:** accepted; amended by D153 (no download and no wait for a download permit in a turn: the open limit is closed)
-- **Decided by:** claude
-- **Date:** 2026-12-19
-- **Context:** CI.3 (`docs/reports/ci3-second-waits.md`) measured a device that applied 29 pages of events in 322 s, one
-  poll after 108 s, against D037's bound of `poll_interval` + 10 s. The event sync's steps and all guesses shared the
-  gate's one queue (D110), and every opened directory's prefetch task takes a turn of 500 ms per small file. An `rm -rf`
-  of a repository queued about 216 such tasks. All of their files were already in the block cache: prefetch took its
-  turn before it looked. D120's patience limits the wait for user requests, not for the queue. Photos polls its volume
-  itself (D113), with plain turns, so its changes waited in the same way (from the code, not measured).
+# D152 — Background turns: the event sync goes before guesses, a turn is taken only for a request and never covers a download, and pins and local-only files list one block page per turn
+- **Status:** accepted (user, 2026-12-19; the pins' turns 2026-12-22)
+- **Decided by:** claude (choices of the user marked below, 2026-12-19 to 2026-12-21)
+- **Date:** 2026-12-19; consolidated 2026-12-22
+- **Context:** the session's gate (D027, D110) gives background work one turn at a time, 500 ms apart. The event sync
+  and all guesses shared one queue: after an `rm -rf` of a repository, about 216 prefetch tasks, all for cached files,
+  held a poll back for 108 s, against D037's bound of `poll_interval` + 10 s (`docs/reports/ci3-second-waits.md`).
+  Small-file prefetch, thumbnails and the pending markers' reader also downloaded, or waited for a download permit, in
+  their turn, so a hanging download could hold every tree's event sync for up to about 25 min (computed). Pins and
+  local-only files did the opposite: their block pages were listed by the downloads, unpaced, 13 back to back for 1
+  GiB.
 - **Decision:**
-  - **No turn without a request.** Small-file prefetch takes a turn only if the node is still there with the same link
-    and revision as its content, and its block list or a block is not here. Listing prefetch takes one only for a
-    folder that is there and not listed; a listed one does not count towards the 32 listings, and the walk goes on
-    below it. Both are checked once before the wait and once right before the turn would start (`Gate::background_if`),
-    not at each user request that sends a guess back to wait: the check may read the store. A guess not needed any more
-    leaves without spending the spacing.
-  - **The event sync's steps go first.** Guesses wait in a queue of their own, and only its front queues for the next
-    start, where the steps of the event sync queue directly. The front guess gives way while a step waits there and
-    keeps its place. Within each kind the order is first come, first served. Spacing (500 ms), one turn at a time and
-    the patience of 2 s are unchanged; no request rate goes up (D027, D033).
-  - **Photos' event pass too:** its polls, the node reads of changed and new photos, and the search for new photos in
-    the timeline, all pages of it. The pass reads no further event until that search ends, so a search behind the
-    guesses would hold up every later change. The whole timeline read (also one a `refresh` starts), names, thumbnails
-    and `signatures check` stay guesses.
-  - **A turn with a time limit** (`background_within`: scan reads on their own gate; in Photos, the first timeline read
-    and a name batch a user waits for) queues for the next start as before, not behind the guesses, and does not give
-    way. When its limit passes it goes ahead without a turn, or, if it is next, before the spacing ends, so a longer
-    wait would mean more requests beside the turns.
-  - **Turn before download permit.** A Photos thumbnail batch takes its turn, then the prefetch download slot, then
-    gives the turn back; it took the slot first. Small-file prefetch asks for that slot in its turn, so the two could
-    wait for each other for good, and every tree's background work with them (found in this change's deadlock analysis,
-    reproduced by a test; the fault is older than this change). The wait for the slot can outlast the spacing, so the
-    next turn starts 500 ms after the batch's request, not after its turn's start (`Turn::end_at_request`). [Since D153:
-    the batch asks for its URLs in the turn and waits for the slot after it; `Turn::end_at_request` is gone.]
+  - **No turn without a request** (user). Prefetch checks before the wait and right before its turn starts whether it
+    still needs one; not at each user request that sends it back to wait, as the check may read the store.
+  - **The event sync's steps go before waiting guesses** (user; Photos' event pass too, with its search of the
+    timeline, since the pass reads no further event until that ends). First come, first served within each kind; no
+    rate goes up. Turns with a time limit queue with the event sync's steps, in the order asked.
+  - **A turn covers metadata requests only,** never a download or the wait for a download permit, and work that holds
+    a permit never waits for a turn. So the two cannot wait for each other. After the turn (user, 2026-12-20):
+    - small-file prefetch waits until no user request is in flight, then downloads (D027 amended);
+    - thumbnails: the URLs in the turn, then the wait for the prefetch slot;
+    - pending markers: the block after the turn, one marker at a time over the session, with a permit of its own, so
+      that hanging ones cannot take all block permits, nor wait behind pins.
+  - **A read raises a queued prefetch download:** a user's read to interactive, a scan read to the scan class; each
+    opened directory can now have one queued for the one prefetch permit.
+  - **A thumbnail URL the storage refuses is no permanent failure:** its token may have expired during the wait.
+  - **Pins and local-only files' content (D151): every metadata request in a turn, at most one block page each**
+    (user, 2026-12-20), the manifest's walk included; no turn when the download would ask for nothing. A URL counts as
+    fresh for 8 of its 10 min (user): the rest is left for the wait for the slot.
+  - **Under user load** the turns before a file's first download wait for a gap in user requests, as between files;
+    once its downloads have started, a turn waits at most 2 s and goes before the guesses (user, 2026-12-21): a pin
+    downloads during user requests (D110, Q12) and would otherwise stop at every page.
 - **Alternatives:**
-  - Only the first fix: prefetch that does need requests (a large tree opened for the first time) would still hold up
-    remote changes by its whole queue.
-  - Only the second: the gate would still spend turns on nothing, and pins, refresh and listings wait behind them.
-  - One prefetch task for all directories: bounds the delay to a turn or two, but changes the order in which opened
-    directories are fetched, and other guesses (pins, Photos, a refresh) still queue before the sync.
-  - `background_within` as a plain turn behind the guesses: with a sync's steps following each other, the front guess
-    gives way throughout and the limited turn always goes ahead without one, up to one more request per 2 s (tested).
-  - A share of turns for guesses during a backlog: delays remote changes to speed up guesses; nothing found needs it.
-  - A thumbnail batch that checks for user requests again once it has the slot, and starts over if there is one: each
-    try would hold the turn behind the slot's queue again, and every tree's event sync with it, to spare users one
-    metadata request.
+  - Only the turn check, or only the order: a tree opened for the first time still holds up remote changes; or turns
+    are still spent on nothing.
+  - One prefetch task for all directories: other guesses still queue before the sync.
+  - Limited turns behind the guesses: they would go ahead without a turn more often (tested).
+  - A share of turns for guesses during a backlog: delays remote changes to speed up guesses.
+  - Prefetch that downloads right after its turn, as pins do: starts downloads during a user's request (user: no).
+  - A thumbnail batch that takes the slot first, then its turn: holds the only prefetch slot behind all guesses (user:
+    no). The markers' reader left as a known gap (user: no).
+  - Prefetch that looks for user requests again once it has the slot: the cache's downloads would have to know the
+    gate; a user's read is served by the raise instead.
+  - The manifest's walk in one turn: a burst. Block 1 downloaded beside the walk: it would hold the slot while waiting
+    for turns.
+  - A download that refuses to list and sends its caller back for a turn: users' reads join these downloads.
+  - The full 10 min: a URL could expire during the wait for the slot.
+  - 2 s for the turns before the first download too: every pinned file's walk would go between user requests.
 - **Consequences:**
-  - A step of an event sync waits for the steps asked for before it and at most one turn under way, or a limited turn
-    asked for earlier.
-  - While a backlog of events lasts, guesses start only in the gaps between two steps: prefetch, pins' block lists,
-    refresh listings, `signatures check`, the pending markers, Photos' timeline, names and thumbnails. Nothing the event
-    sync waits for needs a guess's turn, and a pass ends once the stream is read, after which the gate is free until the
-    next poll. Only a stream that for good brings changes faster than the sync applies them (about two changed, listed
-    folders per second) would hold them back for good; a refresh owed then stays owed, and no cursor is stored
-    (inference).
-  - A search of the whole Photos timeline holds the guesses back for a turn per 500 photos, about 50 s for 50 000
-    (except in gaps between two pages), at most once in 5 min after the last one ended (D119), and only when a new photo
-    is not on the first page; an engine's event sync takes turns with it (computed, not measured).
-  - The connectivity probe waits for its turn only while offline, when the pollers wait too, so it is not held back.
-  - A stop's trashing of this device's pending marker can run out of its grace behind a backlog; the next mount does it,
-    as before.
-  - Prefetch no longer touches cached blocks. They are not read from disk into RAM, so the first read of such a file
-    comes from the disk cache (under 5 ms by §5.7's budget). Opening a directory no longer renews their age in the
-    cache's LRU, so small files that are listed but not read are evicted earlier than before. A damaged cached block is
-    found by the read, not by prefetch.
-  - A Photos `refresh` reads the whole timeline in the event pass, with a guess's turns. Behind many waiting guesses
-    each page waits for all of them, and no Photos event is read until the read ends. Nothing is lost: the cursor is
-    taken before the read (inference).
-  - **Open limit: two guesses wait for a download in their turn,** and every event sync waits with them. Small-file
-    prefetch, as before this change, takes the prefetch slot and downloads its file in its turn. A thumbnail batch now
-    waits for that slot in its turn. Each waits for the downloads queued before it there (a pin's block, blocks of
-    local-only files that any tree fetches, D151, a thumbnail batch's downloads), then for one of the 5 permits of all
-    downloads. Computed, not measured: 3.5 s per 4 MiB block at 10 Mbit/s, minutes on a very slow line, up to about
-    25 min for a download that hangs (5 attempts of 300 s). D037's bound does not hold then. Downloading after the
-    turn, as pins do, would end this and make the order of turn and slot simple again, but prefetch would then download
-    during a user's request, against D027. A task of its own (user, 2026-12-20). [Closed by D153. A third one was missing
-    here: the pending markers' reader downloaded a marker's block in its turn.]
-  - A user's request that starts while a thumbnail batch waits for the slot does not stop the batch's URL request. [Since
-    D153 the request comes before that wait.]
-- **Refs:** docs/reports/ci3-second-waits.md; D027, D033, D037, D110 (amended; D120's gate), D111, D113, D115, D119,
-  D151; `crates/pdmount-core/src/gate.rs`, `crates/pdmount-core/src/engine/prefetch.rs`,
-  `crates/pdmount-core/src/photos/{sync,thumbnails}.rs`. Accepted by user 2026-12-19 (both fixes; Photos).
-- **Specified in:** docs/design/05-low-latency.md §5.3, docs/design/06-read-path.md §6.4 ("Per session"),
-  docs/design/09-sync-engine.md §9.4, docs/design/14-cli-socket-operations.md §14.5.4–14.5.6.
+  - A step of the sync waits for the steps before it and at most one turn under way, or a limited turn asked for
+    earlier. While a backlog lasts, guesses get only the gaps: only a stream that brings changes faster than they are
+    applied would hold them back for good (inference).
+  - A search of the whole Photos timeline holds guesses back about 50 s for 50 000 photos (computed), at most every 5
+    min. A stop's trashing of the pending marker can run out of its grace behind a backlog; the next mount does it.
+  - Prefetch no longer renews cached blocks' age: small files listed but not read are evicted earlier.
+  - A 1 GiB pin takes 13 turns, about 6 s, before its first download.
+- **Known gaps:**
+  - Listed outside a turn, by the download: a URL that ages past 10 min during its wait (for a pin or local-only file,
+    over 2 min in the slot's queue) or that the storage refuses, and the further pages of a prefetched file above 20
+    blocks (only with a raised `prefetch_small_files`).
+  - A download raised to the scan class waits behind a hanging scan download, also when the prefetch permit is free
+    (inference). A hanging download still holds the prefetch slot, or the markers' permit.
+  - Two readaheads, a prefetch, a scan and a marker download together leave a user's read waiting for one of the
+    client's 5 block permits (from the code, not measured).
+- **Refs:** D027, D060, D110, D111, D115 (amended); D033, D037, D076, D113, D119, D120, D135, D151;
+  `crates/pdmount-core/src/gate.rs`, `engine/{prefetch,pins,ignore,marker}.rs`,
+  `crates/pdmount-backend/src/block_lists.rs`.
+  - Merged from: D152 (claude, 2026-12-19, accepted by user 2026-12-19: both fixes, Photos), D153 (user, 2026-12-20:
+    the rule and the three downloads; details by claude), D155 (claude, 2026-12-20, accepted by user 2026-12-22; task
+    and scope by user 2026-12-20, the 8 min and the 2 s by user 2026-12-21).
+- **Specified in:** docs/design/05-low-latency.md §5.3, docs/design/06-read-path.md §6.1, §6.4,
+  docs/design/07-write-path.md §7.7, docs/design/09-sync-engine.md §9.4, docs/design/14-cli-socket-operations.md
+  §14.4.9, §14.5.4–§14.5.6.

@@ -97,13 +97,7 @@ the current state of branches, pins and pushes is in `TODO.md`, "Current state".
   name `unmount --wait` and `reset` do not wait for the daemon and scenarios fail misleadingly. Use
   `<tools dir>/bin/<dir>/pdmount`. Swap a binary under a running test with `cp --remove-destination` ("Text file
   busy" otherwise).
-- Interrupting `scripts/ci.sh` (Ctrl-C, SIGTERM) ends what it runs in the background, the release build, the test
-  binaries and the scenario lanes, before it gives up its locks (exit 130 or 143 in the test step and the lanes; about
-  10 s when a test hangs); an OpenRC supervisor of a `service` test can outlive it. The test binaries' mounts are detached; the scenarios' mounts and profiles may be left under
-  the lane roots. A `mounted` or `bulk_read` test killed while its own mount has a request in flight can stay behind as
-  an unkillable zombie (a thread in uninterruptible `fuse_check_timeout`, observed on kernel 6.18; without root only a
-  reboot ends it); `ps -eo pid,stat,comm | awk '$2 ~ /^[ZD]/'` lists them. Interrupt the test step only when needed. A
-  plain `cargo test` has the same problem on Ctrl-C.
+- Interrupt `scripts/ci.sh`'s test step only when needed: `docs/testing.md`, "Interrupted runs and the service tests".
 - On tokio's paused clock a test that awaits a turn or a permit can hang instead of failing when the code is wrong: wrap
   the wait in `tokio::time::timeout`. A timer can be 1 ms late there: allow it in assertions on elapsed time.
 - Don't `SIGSTOP` a background task's shell: the harness ends the task and signals its process group, and `m4.sh`'s
@@ -130,11 +124,8 @@ the current state of branches, pins and pushes is in `TODO.md`, "Current state".
 - `mounted.rs` `fsync_of_a_remote_path_waits_for_the_upload`: about 1 in 40 under load, unmount ECONNABORTED (cause
   not found; the kernel's FUSE sources are not installed here).
 - `poller/tests.rs` `a_running_poller_follows_the_volume_in_use` (once at load 5.5).
-- `tests/service.rs` `openrc_a_failed_start_leaves_no_supervisor`: about 1 start in 3 hangs for 120 s and fails
-  ("a supervisor is left") when it starts together with the other test binaries (observed): OpenRC's supervise-daemon
-  does not reap the stand-in daemon that exits at once, and its stop waits. Alone it passed in every run (about 5.5 s).
-  `scripts/ci.sh` therefore starts the `service` binary after the others have ended (`serial_tests`); running it
-  beside them by hand has the same failure.
+- `tests/service.rs` `openrc_a_failed_start_leaves_no_supervisor`, only beside other test binaries (`scripts/ci.sh` runs it
+  alone): `docs/testing.md`, "Interrupted runs and the service tests".
 - Others seen once under load: Known gaps. (x16's `/d` race in the manifest is fixed by D150.)
 
 **Benchmarks and the real account:** `docs/testing.md` (`scripts/bench/m4.sh`, D057; the real account's limits, load

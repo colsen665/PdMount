@@ -6,17 +6,15 @@ Last updated: 2026-12-22 (the fork is pushed and PdMount pins `488b96d`; one eve
 
 Open items only, newest first. Done items and their history: `docs/handoff-log.md`.
 
-- **CI speed-up (user, 2026-12-17):** CI.1–CI.4 done (2026-12-19, unpushed); the full run takes about 10 min in six
-  lanes instead of 63, about 29 in two (the default on GitHub).
 - **M7.0.9's findings (2026-12-22), for the user to pick fixes:** High U23 (a storage error with a JSON body counts as an
   uploaded block, P31) and U25 (event errors lose their type: no token refresh, no root check, P33); Medium U22 (P31),
   U24 (P32), U26 (P34), U27 (P13 amended). `docs/sdk-parity.md`, "Follow-up to `cs/v0.38.0`".
-- **Squash and consolidation (user, 2026-12-22), after M7.0.8 and M7.0.9:** the unpushed commits become three (M7 so far;
-  documents, structure and fixes; CI and background-work fixes), D143–D155 consolidated (D129), a local backup branch kept,
-  a full CI on the result. Then a push of `master` is planned, asked for again right before it.
+- **Push of `master` (planned by the user, 2026-12-22; asked for again right before it):** three squashed commits (M7 so
+  far; documents, structure and fixes; CI and background turns), then the work of 2026-12-22 and the consolidation of
+  D143–D155. After the push further M7 work goes in commits of its own. No release tag.
 - **Rest of M7 (since 2026-12-06):** not planned by the user's choice (2026-12-22): the token refresh of a cancelled
-  caller (2026-11-18 V-10) and the notification findings (2026-11-20 V-1, V-3, V-10, V-11). Waiting: Q5 (watch the crypto migration), upstream PRs when the
-  user says (D089), U9 is U26 now.
+  caller (2026-11-18 V-10) and the notification findings (2026-11-20 V-1, V-3, V-10, V-11). Waiting:
+  Q5 (watch the crypto migration), upstream PRs when the user says (D089).
 - **Test account (2026-12-06):** `pdmount-m1/` must be uploaded again (`scripts/testdata/make-m1-dataset.sh`, by the
   user) before real-account R scenarios.
 - **X9, the owner's side (since 2026-11-15, user):** content and signer of `pdmount-test/x9` in the editor test share
@@ -109,12 +107,10 @@ CI speed-up (user, 2026-12-17). Specifications: `docs/plans/ci-speed.md`.
 
 ### Current state
 
-- **PdMount:** local `master` holds M7.0.5–M7.0.7c (D145, D146) and the DS run (DS.1–DS.12, review fixes; D147,
-  D148), the split of the decision log and the design (D149), and the reviewed follow-ups (D148's client, D150, D151:
-  store schema 8, which an older daemon refuses), the CI speed-up (CI.1–CI.4), the gate's new order (D152), downloads after the turn (D153), the tests' quiescence (D154) and pins in paced turns
-  (D155); GitHub `master` at
-  `a66041b`, tag `v0.6.0`; nothing pushed since (user). Of the backup branches only
-  `backup/m5-before-squash` is left (it resolves M5's cited hashes).
+- **PdMount:** the commits since `v0.6.0` were squashed into three (2026-12-22, user), with the later ones on top; the 105
+  originals and that day's first commits are on the local branch `backup/m7-before-squash`, where the hashes cited in
+  documents resolve. Store schema 8, which an older daemon refuses. GitHub `master` at `a66041b`, tag `v0.6.0`.
+  `backup/m5-before-squash` resolves M5's cited hashes.
 - **Build:** the main checkout's `target/` is the seed of agent worktrees (`PDMOUNT_TARGET_SEED`,
   `scripts/seed-target.sh`), built by a full CI there; clean it only between runs (`docs/multi-task-runs.md` §8). No agent
   worktrees are left (removed with the user's agreement, 2026-12-19).
@@ -145,8 +141,8 @@ Open gaps, with pointers. ‡: details in `docs/handoff-log.md`, "Known gaps det
 - **Names:** D125 and D128 limits; a name held by a node in a local-only folder, at any depth since D151's review (user, 2026-12-17), is never freed (D116) ‡.
 - **Further trees:** path commands, `stats`, hot-path check and stale-mount `unmount --force` per tree, flush order
   (D114); cache cap across trees (D110); a volume polled twice after a keyring wait (D110); scan waits (D111).
-- **Downloads after their turn (D153):** a block that a scan read raised waits for a hanging scan download; a marker can
-  take the client's last block permit. Pins and local-only files (D155): a target older than 10 min at its download, after
+- **Downloads after their turn (D152):** a block that a scan read raised waits for a hanging scan download; a marker can
+  take the client's last block permit. Pins and local-only files: a target older than 10 min at its download, after
   a wait for the slot of over 2 min, or one the storage refuses (P2), is listed again by the download, outside a turn.
 - **Photos (D113, D115):** one listing per photo for thumbnails; the shared gate under load; memory, threat model,
   `PhotoTag` ‡.
@@ -171,7 +167,7 @@ Open gaps, with pointers. ‡: details in `docs/handoff-log.md`, "Known gaps det
   staged file never uploaded. Fix: refuse the adoption while the upload is in flight, or let `record_upload` notice it.
 - **DS run (D147):** about 45
   older `pub(crate)` items of the journal store not checked for narrowing; 22 older `cargo doc` warnings in `pdmount-core`; DS.5 entries of 4.7–9.9 KB;
-  citations §3.6, §3.8 in `docs/sdk-evaluation-narrrl.md` broken; D149: 22 bare `§` in `docs/sdk-evaluation-narrrl.md`
+  citations §3.6, §3.8 in `docs/sdk-evaluation-narrrl.md` broken; 22 bare `§` in `docs/sdk-evaluation-narrrl.md`
   and `docs/sdk-parity.md` may mean the design and were left; headings from D091 on as long as their old index rows ‡.
 - **Tests:** the CI root's leftover conflicts for m7 ‡; failures seen once under load ‡; flaky tests in
   `docs/agent-brief.md`. The property tests' quiescence can still end inside `keep_remote`'s listing (D154, known gap;

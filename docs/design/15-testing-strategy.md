@@ -31,7 +31,8 @@
     empty, neither device has a listing queued or running in the background (10-multi-device-conflicts.md §10.6) nor a
     refresh under way or owed (09-sync-engine.md §9.4), and the drive's change log stops growing; a drain waits for
     the journal's entries only, and a listing still to come, such as a folder listed again after a freed name, changes the tree,
-    D154): nothing is parked; both cores and the fake show the same names, kinds, bytes and (where the drive records
+    D154; background work that still runs after 30 s fails the test): nothing is parked; both cores and the fake show
+    the same names, kinds, bytes and (where the drive records
     one) modes; every content a device wrote and did not delete itself, and every content the app uploaded, is in
     `all_revision_sha1s()`; a fresh core from an empty database sees the same tree.
 
