@@ -6,6 +6,14 @@ entry. At the end of a session, add its entry at the top of "Session entries" (A
 
 ## Session entries
 
+- **Fork pushed, pin moved, M7.0.8, M7.0.9 (2026-12-22, worktree `OptimizeContext`, after D155):** with the user's
+  agreement the fork's `0.5/fix/block-verification`, `0.5/feat/node-verification`, `pdmount-0.5` (`488b96d`) and the tag
+  `pin/488b96d` were pushed (the scan passed) and PdMount's pin moved from `5cc72a7`; `cargo-about` is not installed here, the
+  crate versions are unchanged, so the licence file stays. M7.0.8: one event pass per engine start; the review found that
+  the second pass had also retried a failed first poll, so a touch now shortens the wait after a failure (user). M7.0.9:
+  the parity report to `cs/v0.38.0`, two High findings in the fork's upstream base (U23, U25), confirmed in the code, not
+  against the server. D147–D151, D154, D155 accepted (user); V-5 of the 2026-11-20 review an accepted risk (user). Next
+  (user): the unpushed commits squashed into three with D143–D155 consolidated, then a push of `master` (asked again).
 - **Pins and local-only files in paced turns (2026-12-21, worktree `OptimizeContext`, after D154):** D155. A pin's and a
   local-only file's content's metadata requests run in background turns, at most one block page a turn, no turn when a
   block needs no request (`Backend::block_located`); downloads stay in the prefetch slot. User's choices: the 8 min

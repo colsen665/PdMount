@@ -1,5 +1,5 @@
 # D154 — Quiescence in the property tests waits for background listings
-- **Status:** proposed
+- **Status:** accepted (user, 2026-12-22)
 - **Decided by:** claude
 - **Date:** 2026-12-20
 - **Context:** `concurrent_regression_cases` failed under load (first seen 2026-11-12): 53 of 320 runs, 24 processes
@@ -35,7 +35,7 @@
     app's change reaches B where the test intends. With the event tasks, the listing test failed 4 of 600 runs at 24
     processes ("the listing after the unlink starts"), and 1 of 600 after waiting for the first pass: the poller's
     first `add` leaves a `Notify` permit, so a second pass follows the first at once, at any moment under load, and
-    applied the app's `/a` before B created its own. The replays and the property test keep their event tasks, so
+    applied the app's `/a` before B created its own (that second pass is gone since M7.0.8). The replays and the property test keep their event tasks, so
     their start can still meet their first steps, as before.
   - How the tests fail without each part (checked): without the wait and the idle condition, or without the count, the
     listing test fails as the replays did ("names of core B against the fake", `[]` against `["/a"]`); without the wait
@@ -50,7 +50,7 @@
   - Counting prefetch's listings too: bookkeeping for listings that no check can observe.
   - Waiting for the first event pass in `Fleet::new`, for every replay and the property test: it would remove the start
     meeting a case's first steps from what they exercise, and the second pass that follows at once would still meet
-    them.
+    them (M7.0.8 removed that second pass).
   - More quiescence rounds, or a pause before the checks: it would make the failure rarer, not remove it.
 - **Consequences:** product behaviour does not change: one counter under the relist queue's lock, raised and lowered per
   background listing. Listings started by a user's request or the event sync are awaited by their callers; the

@@ -17,12 +17,12 @@ Nothing is Critical, High or Medium. Seven groups are Low and five Info. No find
 | V-2 | C1-2, C2-4 | The unverified-signatures summary cleans a share's name with `status::printable`, not `clean_name` | CONFIRMED | Low | fixed |
 | V-3 | C1-3 | `clean_name` lets invisible and blank characters and slash look-alikes through | CONFIRMED | Low | fixed (notifications); one rule for every name open (M7) |
 | V-4 | C1-5 | The server's capabilities are asked once per connection; a server that changes keeps the old markup decision | CONFIRMED | Low | fixed |
-| V-5 | C1-1 | Address-like names in a body become links (GNOME Shell, dunst) | CONFIRMED (code); PLAUSIBLE (servers, not re-read) | Low | open (M7) |
+| V-5 | C1-1 | Address-like names in a body become links (GNOME Shell, dunst) | CONFIRMED (code); PLAUSIBLE (servers, not re-read) | Low | no fix, risk accepted (user, 2026-12-22) |
 | V-6 | C2-1 | **Show**'s `xdg-open` fallback also runs when the bus did not answer | CONFIRMED (code); PLAUSIBLE (the race) | Low | fixed |
 | V-7 | C1-6, C2-5 (log site) | **Show**'s fallback logs the folder with Display formatting (log injection) | CONFIRMED | Low | fixed |
 | V-8 | C2-2 | The `xdg-open` child: `PATH` lookup in the working directory, `NOTIFY_SOCKET`, the service's cgroup | CONFIRMED | Info | fixed (lookup, cwd, `NOTIFY_SOCKET`); cgroup no fix |
 | V-9 | C2-3 | Forged `NameOwnerChanged` lets any session process invoke **Show**; no limit | CONFIRMED | Info | fixed (once per notification) |
-| V-10 | C1-7 | Name lengths; `conflict_names` covers conflicts only; a share named `My Files`; no hints | CONFIRMED | Info | documented (`conflict_names`); rest open (M7) or no fix |
+| V-10 | C1-7 | Name lengths; `conflict_names` covers conflicts only; a share named `My Files`; no hints | CONFIRMED | Info | documented (`conflict_names`); rest open (M7) or no fix; the key's scope stays (user, 2026-12-22) |
 | V-11 | C2-5 (four items) | Stale connections kept; the attach's display cleared by a late drop; a hung server costs each conflict; recounted sums | CONFIRMED (stale, hung, recount); PLAUSIBLE (display race) | Info | open (M7) |
 | V-12 | C2-5 (threat model) | The threat model still describes `notify-send` and lacks the M6 surfaces | CONFIRMED | Info | fixed (this commit) |
 

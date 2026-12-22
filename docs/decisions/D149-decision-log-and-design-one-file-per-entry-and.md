@@ -1,5 +1,5 @@
 # D149 — The decision log and the design in one file per entry and per section; citations name their file
-- **Status:** proposed
+- **Status:** accepted (user, 2026-12-22)
 - **Decided by:** user
 - **Date:** 2026-12-16
 - **Context:** after DS.1–DS.12 (D147) agents read the design by subsection and decisions by ID, but both files stayed

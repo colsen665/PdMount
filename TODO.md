@@ -1,22 +1,22 @@
 # TODO
 
-Last updated: 2026-12-21 (pins and local-only files list their block pages in paced turns, D155; local `master` stays unpushed until M7 is complete, then one M7 commit with its decisions consolidated (user); D147–D151 proposed; the fork push and pin move wait for the user).
+Last updated: 2026-12-22 (the fork is pushed and PdMount pins `488b96d`; one event pass per engine start, M7.0.8; the parity report M7.0.9; D147–D151, D154, D155 accepted).
 
 ## Next action
 
 Open items only, newest first. Done items and their history: `docs/handoff-log.md`.
 
-- **One extra event poll per engine start (2026-12-20, proposed as a task):** `Poller::add` before `Poller::run` leaves a
-  stored `Notify` permit, so a second pass follows the first at once (D154's review; from the code and test logs).
 - **CI speed-up (user, 2026-12-17):** CI.1–CI.4 done (2026-12-19, unpushed); the full run takes about 10 min in six
   lanes instead of 63, about 29 in two (the default on GitHub).
-- **Review D147–D151 (since 2026-12-16):** all `proposed`; the user accepts or changes them.
-- **Fork push and pin move (since 2026-12-15, with the user's agreement):** push the fork's
-  `0.5/fix/block-verification`, `0.5/feat/node-verification`, `pdmount-0.5` (`488b96d`) and `pin/488b96d`, then move
-  PdMount's pin from `5cc72a7` (M7.0.5–M7.0.7c, D145, D146). PdMount `master` stays unpushed until M7 is complete;
-  then its unpushed commits become one `M7: <title>` commit with the decisions consolidated (D090, D129; user, 2026-12-21).
-- **Rest of M7 (since 2026-12-06), planned with the user:** Q5 (watch the crypto migration), upstream PRs when the
-  user says (D089), U9 (watch only, `docs/sdk-parity.md`), the M6.5 review's items marked M7 (Known gaps).
+- **M7.0.9's findings (2026-12-22), for the user to pick fixes:** High U23 (a storage error with a JSON body counts as an
+  uploaded block, P31) and U25 (event errors lose their type: no token refresh, no root check, P33); Medium U22 (P31),
+  U24 (P32), U26 (P34), U27 (P13 amended). `docs/sdk-parity.md`, "Follow-up to `cs/v0.38.0`".
+- **Squash and consolidation (user, 2026-12-22), after M7.0.8 and M7.0.9:** the unpushed commits become three (M7 so far;
+  documents, structure and fixes; CI and background-work fixes), D143–D155 consolidated (D129), a local backup branch kept,
+  a full CI on the result. Then a push of `master` is planned, asked for again right before it.
+- **Rest of M7 (since 2026-12-06):** not planned by the user's choice (2026-12-22): the token refresh of a cancelled
+  caller (2026-11-18 V-10) and the notification findings (2026-11-20 V-1, V-3, V-10, V-11). Waiting: Q5 (watch the crypto migration), upstream PRs when the
+  user says (D089), U9 is U26 now.
 - **Test account (2026-12-06):** `pdmount-m1/` must be uploaded again (`scripts/testdata/make-m1-dataset.sh`, by the
   user) before real-account R scenarios.
 - **X9, the owner's side (since 2026-11-15, user):** content and signer of `pdmount-test/x9` in the editor test share
@@ -55,6 +55,8 @@ Specifications: `docs/plans/m7.md`.
 - [x] M7.0.7a Review fixes in the fork: bounded storage error bodies (P2), the key-material digest checked before writes (P27) (user 2026-12-15)
 - [x] [full] M7.0.7b Review fixes in PdMount: writes bound to the known key material, a re-refusal warned, docs (user 2026-12-15)
 - [x] [full] M7.0.7c An accept retries the node's parked writes; the notification counts re-refusals in its text (user 2026-12-15)
+- [x] [full] M7.0.8 One event pass per engine start (user 2026-12-22)
+- [x] M7.0.9 Parity follow-up: the official SDK's changes since `cs/v0.34.0`, a read-only report (user 2026-12-22)
 
 ## DS tasks
 
@@ -90,7 +92,7 @@ CI speed-up (user, 2026-12-17). Specifications: `docs/plans/ci-speed.md`.
 | Q2 | ~~Is there an API to update a folder's XAttr (mtime) after creation?~~ **Resolved: no.** Folder XAttr can only be set at creation. Rename has no XAttr; XAttr updates exist only for photo revisions (iOS-only) and albums (`driveTypes.ts` 4950–4980, 1782–1794, 3726–3736). D013 stands. | — | M2 |
 | Q3 | ~~Does git's object finalization fall back from `link()` to `rename()` on EPERM?~~ **Answered by test:** G2, G3, G4, G6 and G7 pass on the fake mount, where `link()` returns EPERM (git 2.55). | — | M2 |
 | Q4 | ~~Where is the SDK fork hosted?~~ **Resolved:** GitHub fork `colsen665/proton-sdk-rs2` (D089) | — | M0 |
-| Q5 | Crypto migration timing, and how the community SDK will follow. Upstream 0.5.1 says nothing new on it (M6.0.1; it keeps the 0.4.0 note, no plan); its official-SDK baseline is `js/v0.22.2` (`docs/sdk-patches.md`, "Upstream 0.5.0 and 0.5.1") (M7.0.1, U5: the official JS SDK's code first names "Crypto V2", a signature of a hash of the manifest checked before the download; no date, `cs/README.md` unchanged at `js/v0.24.0`) (M7.0.3, U16: the schema adds hybrid folder keys, `links/hybrid-keys`, so a V1 folder can hold V2 children; still no date at `cs/v0.34.0`) | Watch `cs/README.md`/changelogs and the upstream repo | M7 |
+| Q5 | Crypto migration timing, and how the community SDK will follow. Upstream 0.5.1 says nothing new on it (M6.0.1; it keeps the 0.4.0 note, no plan); its official-SDK baseline is `js/v0.22.2` (`docs/sdk-patches.md`, "Upstream 0.5.0 and 0.5.1") (M7.0.1, U5: the official JS SDK's code first names "Crypto V2", a signature of a hash of the manifest checked before the download; no date, `cs/README.md` unchanged at `js/v0.24.0`) (M7.0.3, U16: the schema adds hybrid folder keys, `links/hybrid-keys`, so a V1 folder can hold V2 children; still no date at `cs/v0.38.0`, M7.0.9) | Watch `cs/README.md`/changelogs and the upstream repo | M7 |
 | Q6 | ~~Which server error codes signal a stale revision or name hash?~~ **Resolved (M3.1):** draft conflicts code 2500 (HTTP 409 for revisions, 422 for names, with `Details`); stale `OriginalHash` code 2000 "…out of date, rename/move failed."; move into a descendant code 2000 "Cannot move a folder into a sub-folder"; a removed draft at commit code 2511. Mapping: M3.12 in the plan's "M3.1 outcomes". | — | M3 |
 | Q7 | Rate-limit thresholds for many small uploads (git, untar). **M1 data point:** prefetch at concurrency 4 got HTTP 429 within seconds; a cold rsync of 1000 small files (about 2 API calls each, unpaced) took 290–373 s without errors **M4.15 (4 uploads at once, P7): no 429 at this load.** 5000 small files drained at a steady 3.0 uploads/s, 3.1 calls/s; the rate follows from 4 uploads × about 1.2 s per call, so it is not a measured server limit. No default changes | — | M2/M4 |
 | Q8 | ~~How are the fork patches submitted upstream?~~ **Route resolved:** PRs from the GitHub fork, once stable, when the user says so (D089) | User decision on timing | M7 |
@@ -116,9 +118,8 @@ CI speed-up (user, 2026-12-17). Specifications: `docs/plans/ci-speed.md`.
 - **Build:** the main checkout's `target/` is the seed of agent worktrees (`PDMOUNT_TARGET_SEED`,
   `scripts/seed-target.sh`), built by a full CI there; clean it only between runs (`docs/multi-task-runs.md` §8). No agent
   worktrees are left (removed with the user's agreement, 2026-12-19).
-- **SDK fork:** GitHub has `pdmount-0.5` and `pin/5cc72a7`, which PdMount pins. Local `pdmount-0.5` at `488b96d` (P2,
-  P27 amended in M7.0.5–M7.0.7a), not pushed; until the pin moves, build against it through the override
-  (`docs/agent-brief.md`). The fork's working copy is still on the old 0.4 branch `pdmount`; the 0.4 branches and old
+- **SDK fork:** GitHub has `pdmount-0.5` at `488b96d` with `pin/488b96d`, which PdMount pins (2026-12-22); no local
+  override is needed. The fork's working copy is still on the old 0.4 branch `pdmount`; the 0.4 branches and old
   `pin/*` tags stay on the fork.
 - **Test account (2026-12-06):** `pdmount-test/` exists, `pdmount-m1/` does not; 895 MiB free of 5 GiB, a 633 MiB
   video (M6.0.11) in the trash (D036). The editor share keeps X9's data under `pdmount-test/x9`.
@@ -129,7 +130,7 @@ CI speed-up (user, 2026-12-17). Specifications: `docs/plans/ci-speed.md`.
 
 Open gaps, with pointers. ‡: details in `docs/handoff-log.md`, "Known gaps details (moved by DS.1, 2026-12-15)".
 
-- **Security reviews** (`docs/security/<date>-review/verification.md`): 2026-11-20: Low V-1, V-3's rest, V-5; Info
+- **Security reviews** (`docs/security/<date>-review/verification.md`): 2026-11-20: Low V-1, V-3's rest (V-5 accepted, docs/design/17-risks.md §17); Info
   V-8's cgroup part, V-10, V-11. 2026-11-18: Low V-10; V-4's and V-12's rests ‡; V-3's rest is P26; Info V-15–V-21.
   2026-11-15: Low V-9–V-20, Info V-21–V-33, C5-5. 2026-10-31: Medium R-1, R-9; Low R-2, R-3, R-12, R-14, R-15; Info
   R-4–R-6, R-8, R-16; code review C-6–C-10 ‡. 2026-10-27: Low S-9, S-10, S-12–S-18, S-25; Info S-19–S-24, S-26; two
@@ -137,6 +138,8 @@ Open gaps, with pointers. ‡: details in `docs/handoff-log.md`, "Known gaps det
 - **D146:** the `content` token covers link and revision id only; a node verifying again without an accept keeps its
   parked writes until `queue retry`, a change or a remount; `ProtonPhotosClient` is not bound (sdk-patches P27).
 - **D139:** **Show** after a daemon restart does nothing; a `kill -9` after a send can repeat a conflict (docs/design/10-multi-device-conflicts.md §10.8).
+- **Event polls:** a tree added while its volume's poller waits out a `Retry-After` ends that wait at once (M7.0.8's review;
+  older).
 - **Fork patches** (`docs/sdk-patches.md`): P26 (single-node reads, a create blocked by a degraded node), P4 (EIO at
   the last block without a claimed size), P19's windows (D133), P21 off and untested, P9 not run on the real account ‡.
 - **Names:** D125 and D128 limits; a name held by a node in a local-only folder, at any depth since D151's review (user, 2026-12-17), is never freed (D116) ‡.

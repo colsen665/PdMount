@@ -1,5 +1,5 @@
 # D150 — The orphan export lists the folders the device created on the path of what it exports, whichever mechanism notices the share's going first; `status` lists the trees opened so far while a root is mounting
-- **Status:** proposed; amended 2026-12-16 (review: every listed change pulls in its created folders; a created folder's own move listed as `create-folder`; the manifest promised only as far as both orders agree: every exported content in `files/`; the record bounded; the user left the order-dependent cases as they are)
+- **Status:** accepted (user, 2026-12-22); amended 2026-12-16 (review: every listed change pulls in its created folders; a created folder's own move listed as `create-folder`; the manifest promised only as far as both orders agree: every exported content in `files/`; the record bounded; the user left the order-dependent cases as they are)
 - **Decided by:** claude
 - **Date:** 2026-12-16
 - **Context:** two gaps found while x16 was made reliable (commit "x16: waits that see the change before its drain").

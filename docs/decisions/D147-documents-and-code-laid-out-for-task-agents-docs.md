@@ -1,5 +1,5 @@
 # D147 — Documents and code laid out for task agents (`docs/plans/doc-structure.md`, DS.1–DS.12): `TODO.md` under a budget with history in the handoff log, one `docs/agent-brief.md` and a `Read:` field in the task's Fields block, `AGENTS.md` slimmed, `DESIGN.md` subsections and a section index, decision entries reduced to reasons (D129 amended), engine and test files split by job, the binary crate in directories, module maps with a drift check, quiet local CI output, worktrees that find the local settings and a reflink-seeded `target/`
-- **Status:** proposed
+- **Status:** accepted (user, 2026-12-22)
 - **Decided by:** claude (scope, timing and the amendments of D129 and D143 chosen by the user, 2026-12-15)
 - **Date:** 2026-12-15
 - **Context:** a task agent's brief loaded about 85 KB of documents before any code, about half of it unrelated to the

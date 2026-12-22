@@ -16,4 +16,5 @@
 | Two concurrent git writers on one working tree | Repository-level inconsistency | Documented single-writer rule (10-multi-device-conflicts.md §10.9); conflict copies as a last resort |
 | `AutoUnmount` requires `user_allow_other` | Stale mount after a crash | `unmount --force`, `doctor` guidance |
 | FUSE_INTERRUPT not supported by fuser | Stuck requests | Deadlines on every slow path; Reply drop → EIO |
+| Some notification servers turn address-like names into links (security review 2026-11-20, V-5) | A shared file named like an address can put a link into a PdMount notification, one click away | Accepted (user, 2026-12-22): the file manager shows the same name, nothing on the disk changes, and a fix could not be checked without GNOME and dunst desktops (D142) |
 | Terms of service | Account action | Honest app version, event-based sync, backoff, third-party notice, no Proton branding |

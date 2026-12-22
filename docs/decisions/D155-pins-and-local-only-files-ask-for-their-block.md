@@ -1,5 +1,5 @@
 # D155 — Pins and local-only files ask for their block pages in background turns, one page a turn
-- **Status:** proposed
+- **Status:** accepted (user, 2026-12-22)
 - **Decided by:** claude
 - **Date:** 2026-12-20
 - **Context:** D153 left pins and local-only files' content (D151) with their block pages outside the turn. Their turn

@@ -1,5 +1,5 @@
 # D151 — A file kept by the conflict rule keeps its content across a restart: its store row keeps the drive revision it reads from
-- **Status:** proposed; amended by D155 (the fetch's metadata requests in turns, one block page per turn)
+- **Status:** accepted (user, 2026-12-22); amended by D155 (the fetch's metadata requests in turns, one block page per turn)
 - **Decided by:** claude
 - **Date:** 2026-12-16
 - **Context:** found by the second review of D150 with an engine probe. A remote delete of a file, or of a folder above
