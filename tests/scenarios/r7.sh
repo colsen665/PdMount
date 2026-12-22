@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R7 (DESIGN.md §15.3): interrupt rsync mid-transfer and re-run it. The
+# R7 (docs/design/15-testing-strategy.md §15.3): interrupt rsync mid-transfer and re-run it. The
 # final state is right, and no `.name.XXXXXX` temporary remains locally or
 # was created remotely.
 source "$(dirname "$0")/lib.sh"

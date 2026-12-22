@@ -1,4 +1,4 @@
-//! FUSE adapter (DESIGN.md §4): maps fuser callbacks onto [`Engine`].
+//! FUSE adapter (docs/design/04-concurrency.md §4): maps fuser callbacks onto [`Engine`].
 //!
 //! A mount serves one tree or several (D080, D110). With several, a
 //! [`Router`] gives the mount a virtual read-only top level with one folder
@@ -17,7 +17,7 @@
 //! continues and warms the cache. Every callback runs inside `catch_unwind`:
 //! a panic drops the Reply, which answers EIO, and the mount stays up.
 //!
-//! Every request carries a [`Stopwatch`] (§5.8) that travels with its Reply
+//! Every request carries a [`Stopwatch`] (docs/design/05-low-latency.md §5.8) that travels with its Reply
 //! and drops right after it: a reply deferred until the store commit, or
 //! sent from the slow path, counts that wait.
 //!
@@ -25,17 +25,18 @@
 //!
 //! - `lib.rs` (here): `PdFs`, the `Filesystem` implementation (the callbacks,
 //!   their hot and slow paths and deadlines).
-//! - `router.rs`: [`Router`] and [`Route`], the inode numbers of a mount with
-//!   several trees, with their tests.
-//! - `trees.rs`: the trees of a mount by slot, and [`TreeSet`], the handle
-//!   that adds, removes and renames them while mounted.
-//! - `mount.rs`: [`MountTree`], [`Mounted`], [`mount`], [`mount_trees`] and
-//!   [`mount_dynamic`] (session setup) and the notify threads (kernel
-//!   invalidations).
-//! - `convert.rs`: conversions between the engine's types and the kernel's
-//!   (`file_attr`, `errno`, `open_mode`, ...) and small reply helpers.
-//! - `readonly.rs`: [`RoFs`] and [`mount_read_only`], a mount over a
-//!   read-only tree that is not an engine (Photos, D113).
+//! - `router`: [`Router`] and [`Route`], the inode numbers of a mount with
+//!   several trees, with their tests (docs/design/14-cli-socket-operations.md §14.5.1, D110).
+//! - `trees`: the trees of a mount by slot, and [`TreeSet`], the handle
+//!   that adds, removes and renames them while mounted (docs/design/14-cli-socket-operations.md §14.5.2, D112).
+//! - `mount`: [`MountTree`], [`Mounted`], [`mount`], [`mount_trees`] and
+//!   [`mount_dynamic`] (session setup) and the `pdmount-notify` threads
+//!   (kernel invalidations, docs/design/09-sync-engine.md §9.5).
+//! - `convert`: conversions between the engine's types and the kernel's
+//!   (`file_attr`, `errno`, `open_mode`, ...; Appendix A) and small reply
+//!   helpers.
+//! - `readonly`: [`RoFs`] and [`mount_read_only`], a mount over a
+//!   read-only tree that is not an engine (Photos, docs/design/14-cli-socket-operations.md §14.5.4, D113).
 
 mod convert;
 mod mount;
@@ -77,7 +78,7 @@ use std::time::{Duration, SystemTime};
 use tokio::sync::Semaphore;
 use tracing::Instrument;
 
-/// Concurrent slow-path requests (§4.2); matches `max_background`.
+/// Concurrent slow-path requests (docs/design/04-concurrency.md §4.2); matches `max_background`.
 const SLOW_PATH_LIMIT: usize = 64;
 const FUSER_THREADS: usize = 4;
 // Each fuser thread can hold one scratch slot for a reply across blocks.
@@ -212,7 +213,7 @@ impl PdFs {
     }
 
     /// Deadline of a metadata request: short while the drive cannot be
-    /// reached, so uncached listings fail with EIO instead of hanging (§9.6).
+    /// reached, so uncached listings fail with EIO instead of hanging (docs/design/09-sync-engine.md §9.6).
     fn metadata_deadline(&self, engine: &Engine) -> Duration {
         self.deadline(engine, self.metadata_deadline)
     }
@@ -437,7 +438,7 @@ impl PdFs {
     }
 
     /// Sends a successful reply only once the store has committed the rows
-    /// the request queued (§5.6); errors go out at once. The stopwatch
+    /// the request queued (docs/design/05-low-latency.md §5.6); errors go out at once. The stopwatch
     /// stops after the reply.
     fn committed<T: Send + 'static>(
         &self,
@@ -472,7 +473,7 @@ impl PdFs {
         let (uid, gid, negative_ttl) = (self.uid, self.gid, self.negative_ttl);
         move |result, reply| match result {
             Ok(Lookup::Found(attr)) => entry(Ok(attr), reply),
-            // A zero node id with a TTL is a cached negative entry (§5.4).
+            // A zero node id with a TTL is a cached negative entry (docs/design/05-low-latency.md §5.4).
             Ok(Lookup::Negative) => {
                 let negative = Attr {
                     ino: 0,
@@ -715,7 +716,7 @@ impl Filesystem for PdFs {
         _rdev: u32,
         reply: ReplyEntry,
     ) {
-        // §8.7: special files cannot exist remotely.
+        // docs/design/08-namespace-operations.md §8.7: special files cannot exist remotely.
         reply.error(Errno::EPERM);
     }
 
@@ -1430,7 +1431,7 @@ impl Filesystem for PdFs {
         _mode: i32,
         reply: ReplyEmpty,
     ) {
-        // glibc's `posix_fallocate` falls back to writing (§8.7).
+        // glibc's `posix_fallocate` falls back to writing (docs/design/08-namespace-operations.md §8.7).
         reply.error(Errno::EOPNOTSUPP);
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X15 (DESIGN.md §14.5, D107, D112): a Shared mount on a fake drive of its
+# X15 (docs/design/14-cli-socket-operations.md §14.5, D107, D112): a Shared mount on a fake drive of its
 # own. Shares from three other users: `Team` from alice and from bob (same
 # name: owner suffixes), `Docs` from carol, `Quiet` from carol (never
 # browsed), and a shared file `plan.txt` from bob (in the files folder).

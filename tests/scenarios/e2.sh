@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E2 (DESIGN.md §15.3, §9.7, §12.3): offline and `needs_login`, on the fake.
+# E2 (docs/design/15-testing-strategy.md §15.3.5, docs/design/09-sync-engine.md §9.6, docs/design/12-authentication-session.md §12.3): offline and `needs_login`, on the fake.
 #   1. The drive is unreachable for A for 90 s while rsync writes into the
 #      mount. Reads of cached data work, a read of a file that was never
 #      fetched fails within 3 s (`timeouts.offline_read`), `status` says
@@ -85,7 +85,7 @@ grep -q "already signed in as" <<<"$out" || fail "login while online: $out"
 if out=$(pd login --force --no-browser 2>&1); then fail "login --force did not ask for a sign-in: $out"; fi
 grep -q 'the fake backend has no login' <<<"$out" || fail "login --force: $out"
 
-step "E2: a mount that starts while the drive is unreachable (§9.6)"
+step "E2: a mount that starts while the drive is unreachable (docs/design/09-sync-engine.md §9.6)"
 # Like the Proton backend, the daemon starts from the account stored by the
 # last online mount, in `offline`, and goes online when the drive is back.
 pd unmount "$MNT"

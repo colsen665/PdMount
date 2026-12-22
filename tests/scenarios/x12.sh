@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X12 (DESIGN.md §15.3, D076): the pending marker, two daemons on one fake
+# X12 (docs/design/15-testing-strategy.md §15.3, D076): the pending marker, two daemons on one fake
 # drive. Device A, with `sync.pending_marker` on, runs out of grace with
 # changes left and leaves .pdmount/<device id>.pending in the root. Device B
 # shows `Incoming:` in status and gets one notification (a stub notification

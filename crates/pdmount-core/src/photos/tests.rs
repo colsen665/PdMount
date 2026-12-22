@@ -1,5 +1,10 @@
 //! Tests of the Photos tree: the model alone, then the tree over the fake
 //! backend's Photos volume (its stages run by hand, without pacing).
+//!
+//! # Module map
+//!
+//! - `session`: the Photos tree on the session's limits and bulk-read guard,
+//!   beside an engine tree (D027, D110, D111).
 
 use super::model::{Model, Photo, PhotoMeta, unique_name};
 use super::*;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M1 hang safety (DESIGN.md §14.4, §16): kill -9 the daemon while mounted,
+# M1 hang safety (docs/design/14-cli-socket-operations.md §14.4, docs/design/16-milestones.md §16): kill -9 the daemon while mounted,
 # `unmount --force`, mount again and read; no reboot.
 source "$(dirname "$0")/lib.sh"
 ensure_dataset

@@ -1,5 +1,5 @@
-//! Surfacing conflicts (DESIGN.md §10.8) and the `user.pdmount.*` xattrs
-//! (§8.7): the views behind `pdmount conflicts` and `getxattr`.
+//! Surfacing conflicts (docs/design/10-multi-device-conflicts.md §10.8) and the `user.pdmount.*` xattrs
+//! (docs/design/08-namespace-operations.md §8.7): the views behind `pdmount conflicts` and `getxattr`.
 
 use super::{Engine, Result};
 use crate::conflicts::{Conflict, ConflictKind, ConflictState, ConflictView, Resolution};
@@ -51,7 +51,7 @@ impl Engine {
     /// The inode of the other copy: the recorded one while it is in place,
     /// else the node now bound to the conflict's link.
     /// Conflicts that are not resolved and have `ino` as either copy,
-    /// including the other copy known only by the conflict's link (§10.8).
+    /// including the other copy known only by the conflict's link (docs/design/10-multi-device-conflicts.md §10.8).
     pub fn conflicts_for(&self, ino: Ino) -> Vec<Conflict> {
         let link = {
             let tree = self.tree.read();
@@ -78,7 +78,7 @@ impl Engine {
     }
 
     /// Listed folders where a conflict copy gave its name to a remote node
-    /// the tree does not show: the listing after the yield (§10.6) did not
+    /// the tree does not show: the listing after the yield (docs/design/10-multi-device-conflicts.md §10.6) did not
     /// happen, e.g. a restart cancelled it. The open conflict is the durable
     /// trace; listing the folder again shows the node (D055).
     pub(crate) fn folders_missing_an_other_copy(&self) -> Vec<Ino> {
@@ -193,7 +193,7 @@ impl Engine {
         Ok(self.view(conflict))
     }
 
-    /// Settles a conflict (§10.8) through the ordinary namespace operations,
+    /// Settles a conflict (docs/design/10-multi-device-conflicts.md §10.8) through the ordinary namespace operations,
     /// so the journal does the remote side, and marks it resolved.
     pub async fn conflict_resolve(
         self: &Arc<Self>,
@@ -320,7 +320,7 @@ impl Engine {
         }
     }
 
-    /// The `user.pdmount.*` names of `ino` that have a value (§8.7).
+    /// The `user.pdmount.*` names of `ino` that have a value (docs/design/08-namespace-operations.md §8.7).
     pub fn xattr_names(&self, ino: Ino) -> Result<Vec<&'static str>> {
         let mut names = Vec::new();
         for name in [

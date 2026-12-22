@@ -28,9 +28,26 @@ pub(super) async fn remove_committed_staging(
     }
 }
 
+/// The revision a file kept by the conflict rule reads, with no remote
+/// node and its content still that drive revision (D151), and its content
+/// generation: what [`Staged::mark_complete`] records for its staging.
+pub(super) fn drive_content(node: &crate::vfs::Node) -> Option<Complete> {
+    match &node.content {
+        Content::Remote { rev: Some(rev), .. }
+            if node.remote.is_none() && node.kind == NodeKind::File =>
+        {
+            Some(Complete {
+                rev: rev.clone(),
+                content_gen: node.gens.content,
+            })
+        }
+        _ => None,
+    }
+}
+
 impl Engine {
     /// ENOSPC when growing by `growth` bytes would exceed the quota, counting
-    /// what is still waiting for upload (§7.8). Unknown quota passes.
+    /// what is still waiting for upload (docs/design/07-write-path.md §7.8). Unknown quota passes.
     pub(super) fn check_quota(&self, growth: u64) -> Result<()> {
         if growth == 0 {
             return Ok(());
@@ -113,6 +130,27 @@ impl Engine {
     }
 
     pub(super) fn stage(&self, ino: Ino, empty: bool) -> Result<Arc<StagingLock>> {
+        self.stage_as(ino, empty, true)
+    }
+
+    /// [`Engine::ensure_staged`] that leaves a node whose content is a
+    /// drive revision reading it: a new staging is not marked as its
+    /// content (D151 amended, `Engine::fetch_local_content`), so its row
+    /// keeps the revision until the caller has put the staging on disk and
+    /// marks it. A write marks it itself.
+    pub(super) fn stage_unmarked(&self, ino: Ino) -> Result<Arc<StagingLock>> {
+        self.stage_as(ino, false, false)
+    }
+
+    /// A file kept by the conflict rule with the drive's content (no remote
+    /// node, `Content::Remote`, D151) is never marked here: its row names
+    /// the revision until whoever marks it stores the row: a write or a
+    /// truncate (which store it at once: the reply waits for that commit),
+    /// or whoever materializes all of it, the upload's snapshot (so the
+    /// export) or the local-only fetch, once the staging is on disk and
+    /// recorded complete ([`Engine::record_complete_staging`], which the
+    /// start keeps). An upload's commit gives the file its new revision.
+    fn stage_as(&self, ino: Ino, empty: bool, mark: bool) -> Result<Arc<StagingLock>> {
         let mut map = self.staged.lock();
         if let Some(staged) = map.get(&ino) {
             return Ok(Arc::clone(staged));
@@ -141,7 +179,7 @@ impl Engine {
                 _ => (remote_rev, None, if empty { 0 } else { node.size }),
             }
         };
-        // The size comes from the uploader's claim (§7.1); the sparse file
+        // The size comes from the uploader's claim (docs/design/07-write-path.md §7.1); the sparse file
         // and the materialization must stay within reason.
         if size > MAX_STAGED_SIZE {
             return Err(CoreError::FileTooLarge);
@@ -152,10 +190,102 @@ impl Engine {
         ));
         map.insert(ino, Arc::clone(&staged));
         drop(map);
-        if let Some(node) = self.tree.write().get_mut(ino) {
+        if mark
+            && let Some(node) = self.tree.write().get_mut(ino)
+            && !(node.remote.is_none() && matches!(node.content, Content::Remote { .. }))
+        {
             node.content = Content::Staged;
         }
         Ok(staged)
+    }
+
+    /// After `staged` was materialized from the drive revision a kept file
+    /// reads (D151): records in its sidecar, durably, that it holds all of
+    /// it ([`Staged::mark_complete`]), then marks the file staged and
+    /// stores its row so ([`Engine::mark_complete_staged`], review round
+    /// 4). Whether it recorded it: `false` for any other file, or a
+    /// staging not complete or replaced meanwhile. The upload's snapshot
+    /// (so the export too) and the local-only fetch call it.
+    pub(super) async fn record_complete_staging(
+        &self,
+        ino: Ino,
+        staged: &Arc<StagingLock>,
+    ) -> Result<bool> {
+        let Some(complete) = self.tree.read().get(ino).and_then(drive_content) else {
+            return Ok(false);
+        };
+        let recorded = {
+            let staged = Arc::clone(staged);
+            let map = Arc::clone(&self.staged);
+            let store = Arc::clone(&self.store);
+            let complete = complete.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut guard = staged.lock();
+                let current = map
+                    .lock()
+                    .get(&ino)
+                    .is_some_and(|entry| Arc::ptr_eq(entry, &staged));
+                // A write meanwhile only adds to the revision's content: the
+                // record still holds (`Complete`).
+                if current && guard.fully_materialized() {
+                    store
+                        .outside_wal_sync(|| guard.mark_complete(complete))
+                        .map(|()| true)
+                } else {
+                    Ok(false)
+                }
+            })
+            .await
+            .map_err(|e| CoreError::Internal(e.to_string()))??
+        };
+        if recorded {
+            self.mark_complete_staged(ino, staged, &complete);
+        }
+        Ok(recorded)
+    }
+
+    /// Marks a kept file staged whose staging is recorded complete
+    /// (`complete`) and stores its row, which stops naming the revision
+    /// (D151, review round 4): from now on it reads its staging, and a
+    /// write to it is not its first change, so its row must say staged
+    /// already. Under the staging lock, then the tree's, as a write marks
+    /// it; nothing when a write marked it meanwhile, or the staging or the
+    /// file's content changed. A stop before the row is committed finds
+    /// the record, which the start keeps and stores the row for.
+    pub(super) fn mark_complete_staged(
+        &self,
+        ino: Ino,
+        staged: &Arc<StagingLock>,
+        complete: &Complete,
+    ) {
+        let marked = {
+            let guard = staged.lock();
+            if !self.is_current_staging(ino, staged) || guard.complete() != Some(complete) {
+                return;
+            }
+            let mut tree = self.tree.write();
+            match tree.get_mut(ino) {
+                Some(node) if drive_content(node).as_ref() == Some(complete) => {
+                    node.content = Content::Staged;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if marked {
+            self.persist(&[ino]);
+        }
+    }
+
+    /// Whether `ino` is a kept file whose content is still the drive's
+    /// revision and whose staging holds all of it, on disk
+    /// ([`Engine::record_complete_staging`]).
+    pub(super) fn holds_complete_staging(&self, ino: Ino) -> bool {
+        let Some(complete) = self.tree.read().get(ino).and_then(drive_content) else {
+            return false;
+        };
+        self.staged_entry(ino)
+            .is_some_and(|staged| staged.lock().complete() == Some(&complete))
     }
 
     /// Downloads base blocks into staging.
@@ -204,7 +334,7 @@ impl Engine {
 
     /// Bytes `[offset, offset + len)` of a revision from RAM or disk: a
     /// slice of the block it lies in, or assembled in a scratch slot
-    /// (§6.2). `None` if a block is missing.
+    /// (docs/design/06-read-path.md §6.2). `None` if a block is missing.
     pub(super) fn read_blocks_local(
         &self,
         link: &LinkId,

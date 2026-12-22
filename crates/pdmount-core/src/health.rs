@@ -1,4 +1,4 @@
-//! Connectivity state (DESIGN.md §9.6, D041).
+//! Connectivity state (docs/design/09-sync-engine.md §9.6, D041).
 //!
 //! One [`Health`] per engine says whether the drive can be reached:
 //! `Online`, `Offline` (connection failures) or `NeedsLogin` (the server

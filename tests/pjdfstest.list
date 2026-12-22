@@ -1,8 +1,8 @@
-# pjdfstest subset (DESIGN.md §15.1), run by tests/pjdfstest.sh over the fake backend.
+# pjdfstest subset (docs/design/15-testing-strategy.md §15.1), run by tests/pjdfstest.sh over the fake backend.
 # commit: 85a8aea9e685999ef0540392fd80535f873d7ff7 (https://github.com/pjd/pjdfstest)
 #
 # Directories in the subset: open, rename, unlink, mkdir, rmdir, truncate, ftruncate, chmod, utimensat.
-# link, symlink, mknod and mkfifo are left out: they give EPERM by design (§8.7), checked by scenario N1.
+# link, symlink, mknod and mkfifo are left out: they give EPERM by design (docs/design/08-namespace-operations.md §8.7), checked by scenario N1.
 # The file-type loops run over regular files and directories only (tests/pjdfstest.sh).
 #
 # One line per test file with failures: <file> <failing test numbers | skip> <reason>.
@@ -11,9 +11,9 @@
 #              root, and without `user_allow_other` only the mounting user can use the mount (D020).
 #              Includes what follows from it (files the next steps expect are missing or still there).
 #   types      creates a symlink, hard link, fifo, socket or device node, which the mount refuses with
-#              EPERM (§8.7), and what follows from it.
+#              EPERM (docs/design/08-namespace-operations.md §8.7), and what follows from it.
 #   dir-nlink  directories report nlink 1 ("unknown", as on btrfs), not 2 + subdirectories.
-#   quota      truncate(999999999999999) gives ENOSPC from the quota check (§7.8); the test accepts
+#   quota      truncate(999999999999999) gives ENOSPC from the quota check (docs/design/07-write-path.md §7.8); the test accepts
 #              only success, EFBIG or EINVAL.
 #
 chmod/00.t       5-8,10,15-18,20,31,35,39-42,44           root,types

@@ -1,5 +1,5 @@
-//! The engine's side of the bulk-read guard ([`crate::scan`], DESIGN.md
-//! §6.4, D081, D111): classing opens and reads, marking the requests a user
+//! The engine's side of the bulk-read guard ([`crate::scan`],
+//! docs/design/06-read-path.md §6.4, D081, D111): classing opens and reads, marking the requests a user
 //! waits on, and the turns of scan reads.
 
 use super::*;

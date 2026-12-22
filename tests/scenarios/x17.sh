@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X17 (DESIGN.md §14.5, D080, D081, D113): a Photos mount on a fake drive of
+# X17 (docs/design/14-cli-socket-operations.md §14.5, D080, D081, D113): a Photos mount on a fake drive of
 # its own. A few hundred photos over four years, a Live Photo (still and
 # video), and one photo from a local file. Checks the years and months
 # (from the timeline alone), a month's names (when it is opened), a read

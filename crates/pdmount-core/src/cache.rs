@@ -1,4 +1,4 @@
-//! Block cache (DESIGN.md §6).
+//! Block cache (docs/design/06-read-path.md §6).
 //!
 //! Content is cached per block of an immutable revision, so entries are only
 //! ever evicted, never invalidated. Lookups go RAM LRU → encrypted disk cache
@@ -8,18 +8,19 @@
 //!
 //! # Module map
 //!
-//! - `layout.rs`: [`BlockKey`], [`Priority`], [`BlockSpan`] and [`Layout`], the
-//!   block layout of a revision.
-//! - `read.rs`: [`ReadFrom`], [`ReadData`] and [`ReadBuf`], what a read returns
+//! - `layout`: [`BlockKey`], [`Priority`], [`BlockSpan`] and [`Layout`], the
+//!   block layout of a revision (docs/design/06-read-path.md §6.1).
+//! - `read`: [`ReadFrom`], [`ReadData`] and [`ReadBuf`], what a read returns
 //!   and how it is assembled.
-//! - `ram.rs`: the RAM LRU of blocks.
-//! - `disk.rs`: the encrypted disk cache: index, read, put, pins and
-//!   protections, eviction, wipe, the orphan sweep, [`DiskStats`].
-//! - `budget.rs`: [`DiskBudget`] and [`SharedCap`], the profile-wide disk cap
+//! - `ram`: the RAM LRU of blocks (docs/design/06-read-path.md §6.2).
+//! - `disk`: the encrypted disk cache: index, read, put, pins and
+//!   protections, eviction, wipe, the orphan sweep, [`DiskStats`] (docs/design/06-read-path.md §6.2).
+//! - `budget`: [`DiskBudget`] and [`SharedCap`], the profile-wide disk cap
 //!   shared by the caches of a profile's trees (D110).
-//! - `block_cache.rs`: [`CacheOptions`] and the [`BlockCache`] facade
-//!   (RAM, disk and download, buffers from the pool).
-//! - `tests.rs`: the tests of all of the above.
+//! - `block_cache`: [`CacheOptions`] and the [`BlockCache`] facade
+//!   (RAM, disk and download, buffers from the pool): in-flight dedup and
+//!   the download scheduler (docs/design/06-read-path.md §6.4).
+//! - `tests`: the tests of all of the above.
 
 use crate::errors::{CoreError, Result};
 use crate::metrics::{Metrics, check_not_hot};

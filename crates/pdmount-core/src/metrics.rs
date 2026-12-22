@@ -1,5 +1,5 @@
-//! Counters, latency histograms and the hot-path network guard (DESIGN.md
-//! §5.1, §5.8).
+//! Counters, latency histograms and the hot-path network guard (
+//! docs/design/05-low-latency.md §5.1, §5.8).
 //!
 //! FUSE handlers that must be answered from RAM or local disk run inside
 //! [`hot`]. Every backend call checks [`check_not_hot`]; a call made while a
@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-/// A FUSE request slower than this is logged at WARN (§5.8).
+/// A FUSE request slower than this is logged at WARN (docs/design/05-low-latency.md §5.8).
 const SLOW_REQUEST: Duration = Duration::from_millis(50);
 /// At most one slow-request line per operation in this interval.
 const SLOW_LOG_INTERVAL: Duration = Duration::from_secs(10);
@@ -66,7 +66,7 @@ counters! {
     /// Disk-cache entries that failed authentication and were dropped.
     cache_corrupt,
     /// Block buffers taken from the heap because the pool had no slot free
-    /// (§6.2).
+    /// (docs/design/06-read-path.md §6.2).
     cache_pool_fallbacks,
     /// Blocks fetched by readahead or prefetch.
     prefetched_blocks,
@@ -311,7 +311,7 @@ impl Drop for Stopwatch {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
         self.metrics.latency.record(self.op, elapsed);
-        // Only the hot path has a budget (§5.7); flush and release wait for
+        // Only the hot path has a budget (docs/design/05-low-latency.md §5.7); flush and release wait for
         // the store commit, fsync for the disk.
         if elapsed <= SLOW_REQUEST
             || self.slow_path

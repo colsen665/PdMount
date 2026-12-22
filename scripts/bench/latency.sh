@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Client-side latency of namespace operations on a fake-backend mount, against
-# the DESIGN.md §5.7 SLOs. Prints p50/p99/max in µs per operation.
+# the docs/design/05-low-latency.md §5.7 SLOs. Prints p50/p99/max in µs per operation.
 #
 # Usage: scripts/bench/latency.sh [clients] [iterations]   (default: 4 1000)
 #   SCENARIO_ROOT  where the profile state lives (default: tmpfs, see

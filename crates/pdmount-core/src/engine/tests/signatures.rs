@@ -2,7 +2,7 @@
 //! their errno, accepts bound to the digest, the store across a remount,
 //! `signatures check` and the notices.
 
-use super::*;
+use super::support::*;
 use crate::config::SignatureMode;
 use pdmount_backend::SignaturePart;
 
@@ -261,7 +261,7 @@ async fn found_nodes_and_accepts_survive_a_remount() {
         .expect("open");
     assert_eq!(
         listings,
-        crate::engine::tests::listings(&engine),
+        crate::engine::tests::support::listings(&engine),
         "nothing listed"
     );
 }

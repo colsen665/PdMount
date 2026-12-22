@@ -1,4 +1,4 @@
-//! In-flight de-duplication (DESIGN.md §6.4).
+//! In-flight de-duplication (docs/design/06-read-path.md §6.4).
 //!
 //! Concurrent requests for the same key share one spawned task. The task runs
 //! to completion even when every waiter gives up (deadline expiry), so the

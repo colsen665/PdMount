@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X6 (DESIGN.md §15.3, §10.8, D077, M6.2): conflict notifications, on a
+# X6 (docs/design/15-testing-strategy.md §15.3, docs/design/10-multi-device-conflicts.md §10.8, D077, M6.2): conflict notifications, on a
 # private session bus with the notification stub and a stub file manager
 # (lib.sh). One device; the other device is `pdmount fake write|create|trash`
 # while the file is held open here, so the upload after the close conflicts.

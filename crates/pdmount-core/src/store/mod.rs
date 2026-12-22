@@ -1,4 +1,4 @@
-//! SQLite store (DESIGN.md §4.3, §13.2).
+//! SQLite store (docs/design/04-concurrency.md §4.3, docs/design/13-storage.md §13.2).
 //!
 //! One writer thread owns the write connection. Callers send closures that
 //! run inside a transaction; everything queued at the moment the writer wakes
@@ -16,7 +16,7 @@
 //! Every write gets a sequence number in queue order, so "committed up to
 //! `n`" covers every write queued before `n`. [`Store::after`] runs a
 //! callback once a sequence number is committed; the FUSE layer sends its
-//! replies that way (§5.6). The callback waits in a list that the writer
+//! replies that way (docs/design/05-low-latency.md §5.6). The callback waits in a list that the writer
 //! drains after each commit, so waiting adds no write of its own.
 
 use rusqlite::{Connection, OptionalExtension, Transaction};
@@ -38,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("0005.sql"),
     include_str!("0006.sql"),
     include_str!("0007.sql"),
+    include_str!("0008.sql"),
 ];
 /// The sync thread checkpoints the WAL once no commit came for
 /// [`CHECKPOINT_IDLE`], or after [`CHECKPOINT_WRITES`] writes under steady
@@ -869,7 +870,7 @@ mod tests {
                 Ok((version, detail, other, indexes))
             })
             .expect("read");
-        assert_eq!((version, detail, other, indexes), (7, None, None, 1));
+        assert_eq!((version, detail, other, indexes), (8, None, None, 1));
     }
 
     #[test]
@@ -893,7 +894,7 @@ mod tests {
                 ))
             })
             .expect("read");
-        assert_eq!((version, rows), (7, 1));
+        assert_eq!((version, rows), (8, 1));
     }
 
     #[test]
@@ -924,7 +925,7 @@ mod tests {
                 ))
             })
             .expect("read");
-        assert_eq!((version, queued, found), (7, 1, 1));
+        assert_eq!((version, queued, found), (8, 1, 1));
     }
 
     #[test]
@@ -963,7 +964,7 @@ mod tests {
                 ))
             })
             .expect("read");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert!(old.is_some_and(|at| at > 1_700_000_000), "{old:?}");
         assert_eq!(new, None, "a row made after the migration is unnotified");
     }
@@ -1006,9 +1007,42 @@ mod tests {
                 ))
             })
             .expect("read");
-        assert_eq!(version, 7);
+        assert_eq!(version, 8);
         assert_eq!(old, None, "unknown until the node is decoded again");
         assert_eq!(new.as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn migration_0008_adds_the_kept_content_of_inode_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let conn = Connection::open(&path).expect("open");
+        for sql in &MIGRATIONS[..7] {
+            conn.execute_batch(sql).expect("migration");
+        }
+        conn.pragma_update(None, "user_version", 7)
+            .expect("version");
+        conn.execute(
+            "INSERT INTO inodes(ino, kind, parent_ino, name, size) VALUES (2, 1, 1, 'old', 3)",
+            [],
+        )
+        .expect("old row");
+        drop(conn);
+        let store = Store::open(&path).expect("migrate");
+        let (version, old): (i64, (Option<String>, Option<String>)) = store
+            .read(|conn| {
+                Ok((
+                    conn.pragma_query_value(None, "user_version", |row| row.get(0))?,
+                    conn.query_row(
+                        "SELECT content_link, content_rev FROM inodes WHERE ino = 2",
+                        [],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?,
+                ))
+            })
+            .expect("read");
+        assert_eq!(version, 8);
+        assert_eq!(old, (None, None), "rows from before keep none");
     }
 
     #[test]

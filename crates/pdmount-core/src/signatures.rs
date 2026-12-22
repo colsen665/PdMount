@@ -1,4 +1,4 @@
-//! Nodes whose signatures do not verify (DESIGN.md §6.3, D132 amended).
+//! Nodes whose signatures do not verify (docs/design/06-read-path.md §6.3, D132 amended).
 //!
 //! The adapter reports a node's failed signatures with the node
 //! ([`Unverified`]); a tree keeps those of its nodes in its store's

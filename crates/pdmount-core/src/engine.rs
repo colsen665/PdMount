@@ -1,5 +1,5 @@
-//! The filesystem engine behind the FUSE adapter (DESIGN.md §3.4, §4.2, §5,
-//! §7, §8).
+//! The filesystem engine behind the FUSE adapter (docs/design/03-architecture.md §3.4, docs/design/04-concurrency.md §4.2, docs/design/05-low-latency.md §5,
+//! docs/design/07-write-path.md §7, docs/design/08-namespace-operations.md §8).
 //!
 //! Methods without `async` are hot-path operations: they use RAM and local
 //! disk only, and return an error for which [`CoreError::is_slow`] holds when
@@ -56,36 +56,57 @@
 //! [`Engine`] struct and this lock order. The methods of `impl Engine` are in
 //! the submodules, grouped by job:
 //!
-//! - `open.rs`: [`Engine::open`], first-run initialization, loading the stored
-//!   tree, [`pending_changes`].
-//! - `accessors.rs`: accessors of the engine's parts, the conflict registry,
+//! - `open`: [`Engine::open`], first-run initialization, loading the stored
+//!   tree, [`pending_changes`]; `open` returns the invalidation receiver
+//!   (docs/design/09-sync-engine.md §9.5).
+//! - `accessors`: accessors of the engine's parts, the conflict registry,
 //!   `after_commit`, `retire`, `storage`, `stamp`.
-//! - `background.rs`: the background task set, the health loop, relisting,
-//!   revalidation, storage refresh and the queued-work restart.
-//! - `shutdown.rs`: `shutdown`, `shutdown_by` and their deadline.
-//! - `cache_glue.rs`: cache usage, gc, wipe and the orphan sweep.
-//! - `namespace.rs`: hot-path lookups, attributes and namespace changes
-//!   (`lookup`, `create`, `rename`, `setattr`, ...).
-//! - `io.rs`: file content (`open_file`, `read`, `write`, `truncate`, `flush`,
-//!   `fsync`) and the read helpers.
-//! - `listing.rs`: slow-path listings, applying remote changes and resolving
-//!   vanished nodes (the events glue).
-//! - `staging.rs`: staged files, the quota check, materializing base blocks,
-//!   reading a revision.
-//! - `access.rs`: the write gate, permission checks and the access rules.
-//! - `ignore.rs`: `.pdignore` rules and reclassification.
-//! - `inos.rs`: inode number allocation and reservation.
-//! - `prefetch.rs`: readahead and directory prefetch.
-//! - `scan.rs`: the engine's side of the bulk-read guard
-//!   ([`crate::scan`], D111): classing opens and reads, waits of
+//! - `background`: the background task set, the health loop, relisting,
+//!   revalidation, storage refresh and the queued-work restart (docs/design/09-sync-engine.md §9.4, §9.6).
+//! - `shutdown`: `shutdown`, `shutdown_by` and their deadline.
+//! - `cache_glue`: cache usage, gc, wipe and the orphan sweep (docs/design/06-read-path.md §6.2).
+//! - `namespace`: hot-path lookups, attributes and namespace changes
+//!   (`lookup`, `create`, `rename`, `setattr`, ...; docs/design/08-namespace-operations.md §8).
+//! - `io`: file content (`open_file`, `read`, `write`, `truncate`, `flush`,
+//!   `fsync`) and the read helpers (docs/design/05-low-latency.md §5.6, docs/design/07-write-path.md §7.2).
+//! - `listing`: slow-path listings, applying remote changes and resolving
+//!   vanished nodes (the events glue, docs/design/09-sync-engine.md §9.3).
+//! - `staging`: staged files, the quota check, materializing base blocks,
+//!   reading a revision (docs/design/07-write-path.md §7.1, §7.8).
+//! - `access`: the write gate, permission checks and the access rules
+//!   (docs/design/11-access-control.md §11.2).
+//! - `ignore`: `.pdignore` rules, reclassification, and the task that fetches
+//!   local-only files' content still on the drive into their staging
+//!   (docs/design/07-write-path.md §7.7, D151).
+//! - `inos`: inode number allocation and reservation (docs/design/08-namespace-operations.md §8.8).
+//! - `prefetch`: readahead and directory prefetch (docs/design/05-low-latency.md §5.3).
+//! - `scan`: the engine's side of the bulk-read guard
+//!   ([`crate::scan`], docs/design/06-read-path.md §6.4, D111): classing opens and reads, waits of
 //!   interactive requests, the turns of scan reads.
-//! - `rights.rs`: write access a tree can lose (a share's role, D114).
-//! - `signatures.rs`: nodes whose signatures do not verify (D132): the
+//! - `journal`: the engine's side of the journal executor
+//!   ([`crate::journal`], docs/design/08-namespace-operations.md §8.2): the executor loop, planning and running an
+//!   entry's steps (folders, uploads, moves, trash), `sync` and the
+//!   shutdown flush; `journal/store.rs` holds the journal store, its
+//!   entries and their state (its public types are re-exported as
+//!   [`crate::journal`]).
+//! - `rights`: write access a tree can lose (a share's role, docs/design/14-cli-socket-operations.md §14.5.3, D114).
+//! - `signatures`: nodes whose signatures do not verify (docs/design/06-read-path.md §6.3.2, D132): the
 //!   refusals, `signatures list`, `accept` and `check`.
-//! - `orphan.rs`: exporting the queued changes of a tree that goes away.
-//! - `marker.rs`, `pins.rs`, `queue.rs`, `surface.rs`: markers, pins, queue
-//!   tooling, conflict and xattr views (existing). `tests.rs` and
-//!   `proptests.rs` are the tests.
+//! - `orphan`: exporting the queued changes of a tree that goes away
+//!   (docs/design/14-cli-socket-operations.md §14.5.3, D114).
+//! - `marker`: this device's pending marker (docs/design/14-cli-socket-operations.md §14.4.9, D076).
+//! - `pins`: pins, files kept offline (docs/design/05-low-latency.md §5.3, D060).
+//! - `queue`: queue tooling behind `pdmount queue` and `pdmount sync`
+//!   (docs/design/08-namespace-operations.md §8.2, D061).
+//! - `surface`: conflict views (docs/design/10-multi-device-conflicts.md §10.8) and the `user.pdmount.*` xattrs
+//!   (docs/design/08-namespace-operations.md §8.7).
+//! - `tests`: the unit tests, one file per topic (helpers in
+//!   `tests/support.rs`, the list in `tests/mod.rs`).
+//! - `proptests`: the journal property tests (docs/design/15-testing-strategy.md §15.1.2).
+//!
+//! One `impl Engine` block is outside this module: `events.rs`
+//! ([`crate::events`]) has the event task, the refresh, the cursor and
+//! applying a page of events.
 
 use crate::Config;
 use crate::access::{Rule, RuleSource, RuleView, Rules};
@@ -110,7 +131,7 @@ use crate::pdignore::IgnoreMatcher;
 use crate::rows::{load_rows, write_rows};
 use crate::scan::ScanGuard;
 use crate::singleflight::SingleFlight;
-use crate::staging::{Base, Piece, Staged, StagingDir};
+use crate::staging::{Base, Complete, Piece, Staged, StagingDir};
 use crate::store::{Store, meta_get, meta_set};
 use crate::vfs::{
     ApplyError, Attr, Changes, Content, DirEntry, Ino, Invalidation, Lookup, NodeRow, ROOT_INO,
@@ -126,12 +147,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
 
-/// Volume key of the My Files event cursor (§9.1).
+/// Volume key of the My Files event cursor (docs/design/09-sync-engine.md §9.1).
 pub(crate) const MY_FILES_VOLUME: &str = "my-files";
-/// Inode numbers reserved durably per store write (§8.8).
+/// Inode numbers reserved durably per store write (docs/design/08-namespace-operations.md §8.8).
 const INO_RESERVATION: u64 = 16_384;
 const LISTING_PREFETCH_LIMIT: usize = 32;
-/// Quota refresh; the write pre-check uses it (§7.8).
+/// Quota refresh; the write pre-check uses it (docs/design/07-write-path.md §7.8).
 const STATFS_REFRESH: Duration = Duration::from_secs(60);
 /// How long the sum of pending upload bytes is reused.
 const PENDING_BYTES_TTL: Duration = Duration::from_secs(1);
@@ -144,23 +165,23 @@ const STAGING_REMOVAL_DELAY: Duration = Duration::from_secs(1);
 /// Plans of a staged read before giving up on writes that keep moving its
 /// base pieces.
 const STAGED_READ_ATTEMPTS: usize = 8;
-/// The largest file that can be staged: 2^20 blocks of 4 MiB, 4 TiB (§7.1).
+/// The largest file that can be staged: 2^20 blocks of 4 MiB, 4 TiB (docs/design/07-write-path.md §7.1).
 /// Above it, writes to a remote file fail with EFBIG.
 pub const MAX_STAGED_SIZE: u64 = crate::cache::BLOCK_SIZE << 20;
 
 pub struct EngineOptions {
     pub state_db: PathBuf,
     pub staging_dir: PathBuf,
-    /// The profile's own `.pdignore` rules (§7.7); a missing file is empty.
+    /// The profile's own `.pdignore` rules (docs/design/07-write-path.md §7.7); a missing file is empty.
     pub local_ignore: Option<PathBuf>,
-    /// Whether the tree root's `/.pdignore` adds to `local_ignore` (§7.7,
+    /// Whether the tree root's `/.pdignore` adds to `local_ignore` (docs/design/07-write-path.md §7.7,
     /// D124): yes in My Files and other trees on the user's own volume; no
     /// in a tree on another user's volume (a share), where that file is an
     /// ordinary file whose rules other users write.
     pub remote_ignore: bool,
     pub cache: CacheOptions,
     pub config: Config,
-    /// This device, named in conflict copies (§10.2, §10.7).
+    /// This device, named in conflict copies (docs/design/10-multi-device-conflicts.md §10.2, §10.7).
     pub device: DeviceIdentity,
     /// The time source for conflict names.
     pub clock: Clock,
@@ -170,7 +191,7 @@ pub struct EngineOptions {
     /// path answers EROFS as under `mount -o ro`, but it can open and close
     /// at runtime ([`Engine::set_write_gate`]). My Files' is open.
     pub write_gate: bool,
-    /// Connectivity shared with the other trees of the session (§9.6,
+    /// Connectivity shared with the other trees of the session (docs/design/09-sync-engine.md §9.6,
     /// D110). `None`: the engine has its own and probes it; given, the
     /// engine that made it probes and this one only follows it.
     pub health: Option<Arc<Health>>,
@@ -238,7 +259,7 @@ pub struct OpenMode {
     pub truncate: bool,
 }
 
-/// Attribute changes of `setattr` (§8.5).
+/// Attribute changes of `setattr` (docs/design/08-namespace-operations.md §8.5).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SetAttr {
     pub mode: Option<u32>,
@@ -252,7 +273,7 @@ pub struct SetAttr {
 }
 
 /// Open directory handles, and per directory a digest of the entries the
-/// kernel was last given (`FOPEN_KEEP_CACHE`, §5.4).
+/// kernel was last given (`FOPEN_KEEP_CACHE`, docs/design/05-low-latency.md §5.4).
 #[derive(Default)]
 struct DirHandles {
     open: HashMap<u64, (Ino, Arc<Vec<DirEntry>>)>,
@@ -264,7 +285,7 @@ struct DirHandles {
 struct OpenFile {
     ino: Ino,
     writable: bool,
-    /// Its reads in order, for readahead (§5.3).
+    /// Its reads in order, for readahead (docs/design/05-low-latency.md §5.3).
     sequential: crate::readahead::Sequential,
     /// Opened during a scan (D111): its first `scan.first_bytes` are scan
     /// reads.
@@ -323,6 +344,12 @@ pub struct Engine {
     /// accepted since.
     pending_bytes: parking_lot::Mutex<Option<(std::time::Instant, u64, u64)>>,
     prefetched_dirs: parking_lot::Mutex<HashSet<Ino>>,
+    /// Folders this engine created on the drive (their create-folder step
+    /// succeeded), since the tree was opened: a gone share's export lists
+    /// those on the path of its entries (D150). Memory only, and only in a
+    /// tree on another user's volume (`remote_ignore` off), the only kind a
+    /// share's going orphans; `None` elsewhere.
+    pub(crate) created_folders: Option<parking_lot::Mutex<orphan::CreatedFolders>>,
     /// `.pdignore` rules: the profile's file, then the mount root's (only
     /// with `remote_ignore`, D124).
     ignore: lock_order::RwLock<Arc<IgnoreMatcher>>,
@@ -331,9 +358,11 @@ pub struct Engine {
     remote_ignore: bool,
     /// Asks the background task to reload the rules.
     ignore_changed: tokio::sync::Notify,
-    /// Access rules (§11).
+    /// Local-only files whose content may still be a drive revision (D151).
+    local_content: ignore::LocalContent,
+    /// Access rules (docs/design/11-access-control.md §11).
     access: lock_order::RwLock<Rules>,
-    /// The conflict registry (§10.8).
+    /// The conflict registry (docs/design/10-multi-device-conflicts.md §10.8).
     conflicts: lock_order::Mutex<Conflicts>,
     /// Newly registered conflicts, for the notification hook.
     notices: tokio::sync::broadcast::Sender<ConflictNotice>,
@@ -346,17 +375,17 @@ pub struct Engine {
     /// The session's bulk-read guard (D111) and this tree's id on it.
     pub(crate) scan: Arc<ScanGuard>,
     scan_tree: u64,
-    /// Files and folders kept offline (§5.3).
+    /// Files and folders kept offline (docs/design/05-low-latency.md §5.3).
     pub(crate) pins: pins::Pins,
     /// Pending markers: this device's and other devices' (D076).
     pub(crate) markers: marker::Markers,
-    /// Where the event stream continues (§9.1); held while syncing.
+    /// Where the event stream continues (docs/design/09-sync-engine.md §9.1); held while syncing.
     pub(crate) event_cursor: tokio::sync::Mutex<Option<EventId>>,
     pub(crate) refresh: parking_lot::Mutex<crate::events::RefreshState>,
     /// When the event stream was last read to its end.
     pub(crate) last_poll: parking_lot::Mutex<Option<std::time::Instant>>,
     /// The event page that failed for every tree with a non-transient
-    /// error, by its cursor, and how often in a row (§9.2, M6.0.3 V-3).
+    /// error, by its cursor, and how often in a row (docs/design/09-sync-engine.md §9.2, M6.0.3 V-3).
     pub(crate) stuck_page: parking_lot::Mutex<Option<(EventId, u32)>>,
     /// `mount -o ro`.
     read_only: bool,
@@ -394,6 +423,7 @@ mod cache_glue;
 mod ignore;
 mod inos;
 mod io;
+pub(crate) mod journal;
 mod listing;
 pub mod marker;
 mod namespace;

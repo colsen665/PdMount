@@ -1,4 +1,4 @@
-//! Reads a user waits on for long (DESIGN.md §6.4, D137): when a read that
+//! Reads a user waits on for long (docs/design/06-read-path.md §6.4, D137): when a read that
 //! is not a scan read (D111) has waited [`SLOW_AFTER`] for a file's blocks,
 //! in any tree, the file is reported as waited for until its last such read
 //! got its bytes or failed. The daemon turns the reports into a

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X11 (DESIGN.md §15.3, D091): logind's delay lock and PrepareForShutdown,
+# X11 (docs/design/15-testing-strategy.md §15.3, D091): logind's delay lock and PrepareForShutdown,
 # against a stub logind (`pdmount fake logind`) on a private bus exported as
 # DBUS_SYSTEM_BUS_ADDRESS, and a notification stub on a private session bus. Fake with the
 # network profile. Skipped when dbus-daemon is not installed.

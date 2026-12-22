@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fsx with mmap reads and writes (DESIGN.md §15.1) over the fake backend; never
+# fsx with mmap reads and writes (docs/design/15-testing-strategy.md §15.1) over the fake backend; never
 # the real account (D030). The M2 exit check runs it for 6 h.
 #
 # Usage: tests/fsx.sh
@@ -16,8 +16,9 @@
 BACKEND=fake
 source "$(dirname "$0")/scenarios/lib.sh"
 
-# Local tool locations (AGENTS.md, "Local paths").
-[[ -f "$repo/.pdmount-local.env" ]] && source "$repo/.pdmount-local.env"
+# Local tool locations (AGENTS.md, "Local paths"), from any worktree.
+# shellcheck source=scripts/local-env.sh
+source "$repo/scripts/local-env.sh"
 
 FSX=${FSX:?set FSX to the fsx binary; see the header of this script}
 FSX_DURATION=${FSX_DURATION:-21600}

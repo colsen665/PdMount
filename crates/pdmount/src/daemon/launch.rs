@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// Opens the daemon log for appending: 0600 in a 0700 directory (DESIGN.md
-/// §13.1), also when an older version created them with the umask's modes.
+/// Opens the daemon log for appending: 0600 in a 0700 directory (
+/// docs/design/13-storage.md §13.1), also when an older version created them with the umask's modes.
 /// Keeps one old log: renames a log above `limit` to `<log>.1`, replacing
 /// it. The daemon's output goes to a new file then.
 pub(super) fn rotate_log(path: &Path, limit: u64) -> std::io::Result<()> {
@@ -58,7 +58,7 @@ pub async fn mount_background(
             );
         };
         println!("Profile {} is not logged in.", paths.profile);
-        let logged_in = session::login(paths, browser).await?;
+        let logged_in = proton::login(paths, browser).await?;
         println!(
             "Logged in as {} (session stored in {}).",
             logged_in.session.username, logged_in.storage
@@ -76,7 +76,7 @@ pub async fn mount_background(
     // This launcher is not a supervised service: the daemon must not report
     // readiness to a supervisor that started the launcher (D093).
     command.env_remove("NOTIFY_SOCKET");
-    command.args(crate::credentials::mode().flag());
+    command.args(crate::session::credentials::mode().flag());
     for _ in 0..verbose.max(1) {
         command.arg("-v");
     }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Soak test (DESIGN.md §15.1, D030, D048): two devices on one fake drive, a
+# Soak test (docs/design/15-testing-strategy.md §15.1, D030, D048): two devices on one fake drive, a
 # mix of workloads and faults for SOAK_DURATION seconds, then the checks (a)-(e)
 # below. Never the real account.
 #

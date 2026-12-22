@@ -5,7 +5,7 @@ use super::*;
 impl Engine {
     /// For a read of remote content: counts its bytes on the handle and,
     /// unless it is a scan read (D111), takes the blocks it uses out of the
-    /// scan blocks and runs sequential readahead (§5.3, D135): once the
+    /// scan blocks and runs sequential readahead (docs/design/05-low-latency.md §5.3, D135): once the
     /// handle's reads in order cross into the next block, fetch the next
     /// blocks (2, then 4 once a second block is crossed) in the background.
     /// Scan reads get no readahead.
@@ -44,7 +44,7 @@ impl Engine {
         }
     }
 
-    /// Listing and small-file prefetch (§5.3) for a directory the user
+    /// Listing and small-file prefetch (docs/design/05-low-latency.md §5.3) for a directory the user
     /// opened. Runs once per directory per mount.
     pub(super) fn prefetch_dir(self: &Arc<Self>, dir: Ino) {
         if !self.prefetched_dirs.lock().insert(dir) {

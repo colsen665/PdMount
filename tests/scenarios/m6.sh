@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M6 (DESIGN.md §15.3, §10.5): a folder deleted on one device, a new child on
+# M6 (docs/design/15-testing-strategy.md §15.3, docs/design/10-multi-device-conflicts.md §10.5): a folder deleted on one device, a new child on
 # the other. B has d/new open for writing; A deletes d (with its clean files
 # a and b) and uploads. B learns of it while the file is open and keeps the
 # minimal chain: after the close both devices have d/ with only `new`.

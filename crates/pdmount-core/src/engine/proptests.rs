@@ -1,4 +1,4 @@
-//! Journal property tests (DESIGN.md §15.1): random sequences of namespace
+//! Journal property tests (docs/design/15-testing-strategy.md §15.1): random sequences of namespace
 //! and content changes, restarts and crashes, checked against a POSIX
 //! model.
 //!
@@ -11,7 +11,7 @@
 //!   tree.
 //!
 //! Another device's changes (`Op::Remote`) are made at clean points, after
-//! a drain, and must arrive through the event stream (§9, M2.10).
+//! a drain, and must arrive through the event stream (docs/design/09-sync-engine.md §9, M2.10).
 //!
 //! Two devices and an app (M3.17) are tested further down, with their own
 //! invariants.
@@ -477,8 +477,8 @@ async fn open(
     let mut options = EngineOptions::in_dir(
         dir,
         config(debounce),
-        super::tests::test_device(device),
-        super::tests::fixed_clock(),
+        super::tests::support::test_device(device),
+        super::tests::support::fixed_clock(),
     );
     options.cache.disk_bytes = 8 << 20;
     let (engine, _inval) = Engine::open(Arc::new(backend.clone()), options)
@@ -770,7 +770,7 @@ impl Instance {
     }
 
     /// kill -9 after the last reply: FUSE replies wait for the store commit
-    /// (§4.3), so queued store writes commit first and the model expects
+    /// (docs/design/04-concurrency.md §4.3), so queued store writes commit first and the model expects
     /// every step to survive; nothing else happens. Losing queued writes is
     /// tested in `staging_outlives_a_crash_before_its_rows_are_committed`.
     fn kill(self) {

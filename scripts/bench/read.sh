@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Client-side read throughput and latency on a fake-backend mount at several RAM-cache
-# sizes (cache.ram_bytes, DESIGN.md §6.2). Prints MiB/s and p50/p99 per read for a
+# sizes (cache.ram_bytes, docs/design/06-read-path.md §6.2). Prints MiB/s and p50/p99 per read for a
 # sequential 64 MiB read (1 MiB reads), random 128 KiB reads and random 128 KiB mmap reads.
 #
 # For each size the mount is restarted, which empties the RAM cache and the kernel page

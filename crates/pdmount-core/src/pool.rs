@@ -1,4 +1,4 @@
-//! Block memory reserved at startup (DESIGN.md §6.2, D049).
+//! Block memory reserved at startup (docs/design/06-read-path.md §6.2, D049).
 //!
 //! The RAM cache, `seed` and block reads take their buffers from here, so
 //! after startup no block-sized allocation is made for them. Each size class
@@ -124,7 +124,7 @@ pub struct Pool {
 }
 
 /// The smallest `cache.ram_bytes`: two 4 MiB slots must fit in about 5/8
-/// of it (§6.2). The config check uses it too.
+/// of it (docs/design/06-read-path.md §6.2). The config check uses it too.
 pub const MIN_RAM_BYTES: u64 = 16 << 20;
 
 impl Pool {

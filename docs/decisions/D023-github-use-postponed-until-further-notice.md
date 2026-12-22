@@ -1,0 +1,14 @@
+# D023 — GitHub use postponed until further notice
+- **Status:** superseded by D089
+- **Decided by:** user
+- **Date:** 2026-10-19
+- **Context:** Upstream PRs (D002), hosted CI (docs/design/15-testing-strategy.md §15.1) and a possible GitHub fork (D022, Q8) all assumed GitHub.
+- **Decision:** Until the user lifts this:
+  - Not allowed: creating GitHub repos or forks, opening PRs or issues, using GitHub Actions, or pushing to GitHub.
+  - Still allowed: read-only `git fetch upstream` from the public `tirbofish/proton-sdk-rs2`, used only when rebasing the fork.
+- **Alternatives:** —
+- **Consequences:**
+  - Fork patches are kept as upstream-ready branches but not submitted (Q8 deferred).
+  - CI runs locally (`scripts/ci.sh`, TODO.md M0.7).
+  - The fork stays local only (D022).
+- **Refs:** docs/sdk-patches.md; TODO.md M0.7, Q8; docs/design/15-testing-strategy.md §15.1.

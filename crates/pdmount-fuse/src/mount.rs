@@ -223,7 +223,7 @@ fn start(
     })
 }
 
-/// Sends a tree's kernel invalidations (§9.5), with `map` giving the
+/// Sends a tree's kernel invalidations (docs/design/09-sync-engine.md §9.5), with `map` giving the
 /// kernel's numbers (the router's for a tree), or those of a mount's
 /// virtual folders. Runs on its own thread: never on a FUSE thread, never
 /// holding engine locks; it ends when the sender (the engine) is gone.

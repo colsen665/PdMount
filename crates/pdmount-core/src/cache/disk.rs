@@ -6,7 +6,7 @@ use super::*;
 pub(super) struct DiskEntry {
     pub(super) bytes: u64,
     pub(super) last_access: i64,
-    /// Never evicted, and not counted against the cap (§6.2).
+    /// Never evicted, and not counted against the cap (docs/design/06-read-path.md §6.2).
     pub(super) pinned: bool,
 }
 

@@ -58,8 +58,8 @@ pub async fn run_foreground(
     std::fs::create_dir_all(mountpoint)
         .with_context(|| format!("cannot create {}", mountpoint.display()))?;
     grow_fd_table();
-    let device = session::device_identity(paths, config)?;
-    let limits = session::TransferLimits::of(config);
+    let device = proton::device_identity(paths, config)?;
+    let limits = proton::TransferLimits::of(config);
     // The desktop's bus that the last daemon had (D102 amended): before the
     // keyring is first tried, so its calls and the start's notifications
     // already go to the bus each service runs on.
@@ -72,9 +72,9 @@ pub async fn run_foreground(
         None => false,
     };
     let opened = open_with_key(paths, choice, &device, limits).await;
-    crate::credentials::limit_keyring_until(None);
+    crate::session::credentials::limit_keyring_until(None);
     if held {
-        crate::credentials::retry_keyring();
+        crate::session::credentials::retry_keyring();
     }
     let start = match opened {
         Ok((opened, key)) => Start {
@@ -127,7 +127,7 @@ pub async fn run_foreground(
     }
     // From here on no cache key is made in this process: a new one would
     // delete the caches under the mount (D106).
-    crate::credentials::caches_open();
+    crate::session::credentials::caches_open();
     // One disk cap for My Files and every further tree (D110 amended).
     let budget = DiskBudget::new(config.cache.max_bytes.0);
     let (engine, invalidations) = Engine::open(
@@ -164,7 +164,7 @@ pub async fn run_foreground(
     .context("cannot open the local state")?;
     engine.health().set(start.state);
     // Before the background work starts: what the last session left (M5.2).
-    let left = crate::resume::Left::of(&engine);
+    let left = crate::service::resume::Left::of(&engine);
     let mounted = {
         let engine = Arc::clone(&engine);
         let target = mountpoint.to_owned();
@@ -177,9 +177,9 @@ pub async fn run_foreground(
     // keyring wait My Files keeps its own event task, and the further trees
     // get the pollers of their volumes when the wait ends.
     let pollers = Arc::new(pdmount_core::poller::Pollers::new());
-    // One announcer for the conflicts of every tree (§10.8, M6.2).
+    // One announcer for the conflicts of every tree (docs/design/10-multi-device-conflicts.md §10.8, M6.2).
     let conflicts =
-        crate::conflict_notify::Announcer::start(crate::conflict_notify::Settings::of(config));
+        crate::notify::conflicts::Announcer::start(crate::notify::conflicts::Settings::of(config));
     let roots = (!config.roots.is_empty()).then(|| {
         crate::roots::Roots::new(
             crate::roots::RootsContext {
@@ -205,7 +205,7 @@ pub async fn run_foreground(
         }
         _ => engine.start_background(),
     }
-    let resumed = tokio::spawn(crate::resume::announce(Arc::clone(&engine), left));
+    let resumed = tokio::spawn(crate::service::resume::announce(Arc::clone(&engine), left));
     match start.proton {
         Some((proton, logged_in)) => {
             let auth = Auth::new(
@@ -226,22 +226,24 @@ pub async fn run_foreground(
     }
     let notices = conflicts.follow(
         None,
-        crate::conflict_notify::Place::my_files(mountpoint, !config.roots.is_empty()),
+        crate::notify::conflicts::Place::my_files(mountpoint, !config.roots.is_empty()),
         &engine,
     );
-    let incoming = tokio::spawn(crate::incoming::announce(engine.subscribe_incoming()));
-    let signatures = tokio::spawn(crate::signatures::announce(
+    let incoming = tokio::spawn(crate::notify::incoming::announce(
+        engine.subscribe_incoming(),
+    ));
+    let signatures = tokio::spawn(crate::commands::signatures::announce(
         None,
         engine.subscribe_signatures(),
     ));
     let textfile = textfile.map(|path| {
-        crate::stats::spawn_textfile(Arc::clone(&engine), path, paths.profile.to_string())
+        crate::commands::stats::spawn_textfile(Arc::clone(&engine), path, paths.profile.to_string())
     });
     // Slow downloads in every tree of the session (D137); off, the engine
     // measures nothing. At the stop it closes what it has on screen.
     let downloads = config.notify.downloads.then(|| {
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(crate::downloads::announce(
+        let task = tokio::spawn(crate::notify::downloads::announce(
             engine.scan_guard().slow_reads().subscribe(),
             stopped,
         ));
@@ -294,10 +296,10 @@ pub async fn run_foreground(
             .run(),
         )
     });
-    let mut flusher = crate::flush::Flusher::new(
+    let mut flusher = crate::service::flush::Flusher::new(
         Arc::clone(&engine),
         mountpoint.to_owned(),
-        Some(crate::logind::Inhibitor::start()),
+        Some(crate::service::logind::Inhibitor::start()),
     );
     let mut signals = StopSignals::new()?;
     supervision.ready().await;
@@ -376,7 +378,7 @@ pub async fn run_foreground(
         }
     }
     flusher.end();
-    crate::flush::log_left(&engine);
+    crate::service::flush::log_left(&engine);
     let _ = std::fs::remove_file(&pid_file);
     stopped?;
     tracing::info!("stopped");

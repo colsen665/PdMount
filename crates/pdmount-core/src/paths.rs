@@ -1,4 +1,4 @@
-//! Profiles and their on-disk locations (DESIGN.md §13.1).
+//! Profiles and their on-disk locations (docs/design/13-storage.md §13.1).
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -170,13 +170,13 @@ impl ProfilePaths {
         self.data_dir.join("cache.key")
     }
 
-    /// Device identity (DESIGN.md §10.2).
+    /// Device identity (docs/design/10-multi-device-conflicts.md §10.2).
     pub fn device_id_file(&self) -> PathBuf {
         self.data_dir.join("device-id")
     }
 
     /// Volume, root folder and account of the drive as last seen online, so
-    /// a mount without a connection needs no request (§9.6, §13.1).
+    /// a mount without a connection needs no request (docs/design/09-sync-engine.md §9.6, docs/design/13-storage.md §13.1).
     pub fn proton_root_file(&self) -> PathBuf {
         self.data_dir.join("proton-root.json")
     }
@@ -198,17 +198,17 @@ impl ProfilePaths {
         self.cache_dir.join("sdk-entities.db")
     }
 
-    /// SQLite store of the filesystem state (§13.2).
+    /// SQLite store of the filesystem state (docs/design/13-storage.md §13.2).
     pub fn state_db(&self) -> PathBuf {
         self.data_dir.join("state.db")
     }
 
-    /// Encrypted block cache (§6.2).
+    /// Encrypted block cache (docs/design/06-read-path.md §6.2).
     pub fn blocks_dir(&self) -> PathBuf {
         self.cache_dir.join("blocks")
     }
 
-    /// Staging files of dirty inodes (§7.1).
+    /// Staging files of dirty inodes (docs/design/07-write-path.md §7.1).
     pub fn staging_dir(&self) -> PathBuf {
         self.data_dir.join("staging")
     }

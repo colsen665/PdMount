@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A1 (DESIGN.md §15.3): `pdmount access set ro <dir>` while mounted. Every
+# A1 (docs/design/15-testing-strategy.md §15.3): `pdmount access set ro <dir>` while mounted. Every
 # change in the subtree gives EROFS, `stat` shows no write bits, `rsync -a`
 # into it reports "Read-only file system", and `git commit` in a repository
 # inside it fails cleanly.

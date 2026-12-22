@@ -282,7 +282,7 @@ mod tests {
         let moved = pdmount_core::staging::StagingDir::open(&kept[0].join("state/staging"))
             .expect("moved staging");
         assert!(moved.staged_inos().expect("list").contains(&9));
-        let lines = crate::status::orphaned_lines(&paths.orphaned_dir());
+        let lines = crate::commands::status::orphaned_lines(&paths.orphaned_dir());
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(
             lines[0].starts_with(&format!("1 change of tree {key} (1 change not uploaded")),

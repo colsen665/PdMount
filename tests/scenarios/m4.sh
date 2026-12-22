@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M4 (DESIGN.md §15.3, §10.5): local delete against a remote edit, on the
+# M4 (docs/design/15-testing-strategy.md §15.3, docs/design/10-multi-device-conflicts.md §10.5): local delete against a remote edit, on the
 # fake only (A has to be offline). A deletes a file while it cannot reach the
 # drive, B writes the file and uploads. When A is back, the trash pre-check
 # sees another revision: the file is not trashed and B's content returns on A

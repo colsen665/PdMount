@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R5 (DESIGN.md §15.3): `touch` some files only and re-run rsync: their
+# R5 (docs/design/15-testing-strategy.md §15.3): `touch` some files only and re-run rsync: their
 # mtimes are right afterwards in every mode (metadata-only revisions).
 source "$(dirname "$0")/lib.sh"
 prepare_mount

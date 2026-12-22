@@ -3,7 +3,7 @@
 use super::*;
 
 impl Engine {
-    /// Block pool slots in use per class (§6.2).
+    /// Block pool slots in use per class (docs/design/06-read-path.md §6.2).
     pub fn cache_pool_usage(&self) -> Vec<crate::pool::ClassUsage> {
         self.cache.pool_usage()
     }
@@ -58,7 +58,7 @@ impl Engine {
             .map_err(|error| CoreError::Internal(format!("cache wipe: {error}")))
     }
 
-    /// Clears what a crash left in the disk cache; once per mount (§6.2).
+    /// Clears what a crash left in the disk cache; once per mount (docs/design/06-read-path.md §6.2).
     pub(super) async fn sweep_cache(&self) {
         if let Err(error) = self.store.flush().await {
             tracing::warn!(%error, "cache sweep skipped: the store did not commit");

@@ -1,4 +1,4 @@
-//! Queue tooling (DESIGN.md §8.2, D061): the views and actions behind
+//! Queue tooling (docs/design/08-namespace-operations.md §8.2, D061): the views and actions behind
 //! `pdmount queue` and `pdmount sync`. Entries are named by inode.
 
 use super::{Engine, Result};
@@ -303,7 +303,7 @@ impl Engine {
     }
 
     /// `sync [<path>]`: forces every entry under the path, or all, and waits
-    /// until none is left (DESIGN.md §5.6).
+    /// until none is left (docs/design/05-low-latency.md §5.6).
     pub async fn sync_path(
         self: &Arc<Self>,
         path: Option<&str>,

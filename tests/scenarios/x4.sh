@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X4 (DESIGN.md §15.3, M5.2, D075, D095): the mount after a stop that left
+# X4 (docs/design/15-testing-strategy.md §15.3, M5.2, D075, D095): the mount after a stop that left
 # changes warns once, in the log and on the desktop, and says when they are
 # uploaded; after a stop that left none it says nothing; and no "uploaded"
 # follows when the first notification did not go out. The stops: SIGTERM

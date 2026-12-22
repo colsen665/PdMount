@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A2 (DESIGN.md §15.3): `access set rw <dir>/sub` under a `ro` parent:
+# A2 (docs/design/15-testing-strategy.md §15.3): `access set rw <dir>/sub` under a `ro` parent:
 # writes in sub succeed, writes elsewhere in <dir> still fail.
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/access-lib.sh"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The M4 exit benchmarks (DESIGN.md §16; definitions D057) on a fake-backend mount with a
-# simulated network (`pdmount fake profile`, DESIGN.md §15.1).
+# The M4 exit benchmarks (docs/design/16-milestones.md §16; definitions D057) on a fake-backend mount with a
+# simulated network (`pdmount fake profile`, docs/design/15-testing-strategy.md §15.1).
 #
 # Rows:
 #   git    `git status` on a warm clone of git.git (v2.50.0): 2 untimed runs per side, then 11
@@ -11,7 +11,7 @@
 #          tar exits: median of 3 runs, mount over local, at most 15.0 (D065)
 #   read   sequential 1 MiB reads of a 1 GiB file after a remount (daemon RAM cold, disk cache
 #          warm, page cache dropped): at least 500 MB/s (10^6 bytes)
-#   slo    the daemon's p99 latencies (`pdmount stats --json | slo.py`, §5.7) over latency.sh's
+#   slo    the daemon's p99 latencies (`pdmount stats --json | slo.py`, docs/design/05-low-latency.md §5.7) over latency.sh's
 #          workload, the read row's sequential read and 5 runs of the git row's `git status`:
 #          the median of 5 rounds on a quiet disk. A round with a bare fdatasync p99 above
 #          10 ms before or after it does not count; after 15 rounds without 5 quiet ones the
@@ -24,7 +24,7 @@
 # Usage: scripts/bench/m4.sh [git|untar|read|slo|gc|all ...]   (default: all, in that order)
 #   BENCH_ROOT    the profile's state and cache, the local comparisons and the git.git mirror
 #                 (default ~/.cache/pdmount-bench). On the disk, not tmpfs: the SLOs are
-#                 defined on SSD (§5.7)
+#                 defined on SSD (docs/design/05-low-latency.md §5.7)
 #   FAKE_DIR      the fake drive (default /dev/shm/pdmount-bench-m4-fake): in tmpfs, since a
 #                 real backend writes nothing locally
 #   RTT_MS, UP, DOWN  the network profile (default 80 ms, 20000000 B/s each way)
@@ -337,7 +337,7 @@ row_slo() {
         fi
     done
     if ((${#quiet[@]} < 5)); then
-        row slo - - "only ${#quiet[@]} quiet rounds of 15" "§5.7 p99, median of 5 quiet rounds" FAIL
+        row slo - - "only ${#quiet[@]} quiet rounds of 15" "docs/design/05-low-latency.md §5.7 p99, median of 5 quiet rounds" FAIL
         return
     fi
     local verdict=PASS
@@ -347,7 +347,7 @@ row_slo() {
     passed=$(grep -c '^PASS' "$report_dir/slo.txt" || true)
     total=$(grep -vc '^MISSING' "$report_dir/slo.txt" || true)
     row slo - - "$passed of $total checks pass ($noisy rounds not counted)" \
-        "§5.7 p99, median of 5 quiet rounds" "$verdict"
+        "docs/design/05-low-latency.md §5.7 p99, median of 5 quiet rounds" "$verdict"
 }
 
 row_gc() {

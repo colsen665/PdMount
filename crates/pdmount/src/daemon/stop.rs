@@ -57,7 +57,7 @@ pub(super) async fn wait_for_stop(
     mounted: &pdmount_fuse::Mounted,
     late: &Late,
     mut unmount_rx: tokio::sync::mpsc::Receiver<()>,
-    flusher: &mut crate::flush::Flusher,
+    flusher: &mut crate::service::flush::Flusher,
     signals: &mut StopSignals,
 ) -> anyhow::Result<&'static str> {
     // Rotations are stored as they happen; the timer is a fallback.
@@ -144,7 +144,7 @@ pub(super) async fn shutdown(
     }
     // One more keyring attempt even if it failed earlier: lost rotated
     // tokens force a new login.
-    crate::credentials::retry_keyring();
+    crate::session::credentials::retry_keyring();
     if let Some(auth) = auth {
         auth.shutdown();
         auth.save_tokens().await;

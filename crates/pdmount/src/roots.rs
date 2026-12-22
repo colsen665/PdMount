@@ -1,10 +1,10 @@
-//! Further roots (M5.10; DESIGN.md §14.5; D079, D080, D110).
+//! Further roots (M5.10; docs/design/14-cli-socket-operations.md §14.5; D079, D080, D110).
 //!
 //! Each `[[roots]]` entry is a mount of its own, next to My Files, in the
 //! same daemon and session. A mount holds one tree or several; each tree is a
 //! backend value for its volume and root folder ([`ProtonBackend::tree`],
 //! [`FakeBackend::tree`]) with its own engine, store, staging and block cache
-//! under `trees/<key>/` (§13.1), over the session's connectivity and
+//! under `trees/<key>/` (docs/design/13-storage.md §13.1), over the session's connectivity and
 //! transfer limits. Its events come from the daemon's [`Pollers`], one per
 //! volume. Every further tree's write gate is closed (M5.14 opens it), so
 //! its write paths answer EROFS; the `test` kind's `writable` opens it for
@@ -26,6 +26,13 @@
 //! over [`pdmount_fuse::mount_read_only`], its own event poll) and `test`
 //! (test builds, trees named in the config on a fake drive). Computers
 //! (out of M5's scope, D122) is refused by the config.
+//!
+//! # Module map
+//!
+//! - `roots.rs` (here): the further roots' trees, engines and mounts in the
+//!   daemon, [`RootState`] (docs/design/14-cli-socket-operations.md §14.5.1, D110).
+//! - `shared`: the Shared mount: one tree per share of the shared-with-me
+//!   listing, under a virtual read-only top level (docs/design/14-cli-socket-operations.md §14.5.2, D107, D112).
 
 mod shared;
 
@@ -179,6 +186,16 @@ impl Active {
     }
 }
 
+/// What a mount still opening has opened so far, for `status` (D150): the
+/// trees of a `test` root, and a Shared root whose shares open one by one
+/// and each takes writes once open. Its locks are held only to copy or set a
+/// value, never across an await.
+#[derive(Default)]
+struct Opening {
+    trees: parking_lot::Mutex<Vec<OpenTree>>,
+    shared: parking_lot::Mutex<Option<Arc<SharedRoot>>>,
+}
+
 /// Why a mount is being stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leaving {
@@ -200,7 +217,8 @@ enum RootState {
         /// The last session ended from outside.
         outside: bool,
     },
-    Mounting,
+    /// Opening its trees: those opened so far.
+    Mounting(Arc<Opening>),
     Mounted(Box<Active>),
     Unmounting {
         trees: Vec<OpenTree>,
@@ -215,7 +233,7 @@ impl RootState {
         match self {
             Self::Unmounted { outside: false } => "not mounted".into(),
             Self::Unmounted { outside: true } => "not mounted (unmounted from outside)".into(),
-            Self::Mounting => "mounting".into(),
+            Self::Mounting(_) => "mounting".into(),
             Self::Mounted(active) if active.mounted.is_finished() => {
                 "unmounted from outside".into()
             }
@@ -240,7 +258,7 @@ impl RootState {
         match self {
             Self::Unmounted { .. } => "is not mounted",
             Self::Failed(_) => "is not mounted (its last mount failed)",
-            Self::Mounting => "is being mounted",
+            Self::Mounting(_) => "is being mounted",
             Self::Mounted(_) => "is already mounted",
             Self::Unmounting {
                 why: Leaving::Command,
@@ -251,7 +269,7 @@ impl RootState {
     }
 
     fn busy(&self) -> bool {
-        matches!(self, Self::Mounting | Self::Unmounting { .. })
+        matches!(self, Self::Mounting(_) | Self::Unmounting { .. })
     }
 }
 
@@ -287,13 +305,13 @@ impl RootMount {
         if let Some(option_ro) = option_ro {
             self.read_only = self.config.read_only || option_ro;
         }
-        self.state = RootState::Mounting;
+        self.state = RootState::Mounting(Arc::default());
         Ok(self.read_only || daemon_ro || self.config.kind == RootKind::Photos)
     }
 
     /// The first step of an unmount or a stop: from `Mounted` only.
     fn begin_unmount(&mut self, why: Leaving) -> anyhow::Result<Box<Active>> {
-        match std::mem::replace(&mut self.state, RootState::Mounting) {
+        match std::mem::replace(&mut self.state, RootState::Mounting(Arc::default())) {
             RootState::Mounted(active) => {
                 self.state = RootState::Unmounting {
                     trees: active.all_trees(),
@@ -370,6 +388,15 @@ impl RootMount {
             signatures_found: 0,
             signatures_refused: 0,
         };
+        let shared_replies = |shared: &SharedRoot, replies: &mut Vec<control::TreeReply>| {
+            let view = shared.view();
+            replies.extend(
+                view.trees
+                    .iter()
+                    .map(|(tree, role)| tree_reply(tree, Some(role.as_str()))),
+            );
+            replies.extend(view.failed.iter().map(failed_reply));
+        };
         let trees = match &self.state {
             RootState::Mounted(active) => {
                 let mut replies: Vec<control::TreeReply> = active
@@ -379,16 +406,22 @@ impl RootMount {
                     .collect();
                 replies.extend(active.failed.iter().map(failed_reply));
                 if let Some(shared) = &active.shared {
-                    let view = shared.view();
-                    replies.extend(
-                        view.trees
-                            .iter()
-                            .map(|(tree, role)| tree_reply(tree, Some(role.as_str()))),
-                    );
-                    replies.extend(view.failed.iter().map(failed_reply));
+                    shared_replies(shared, &mut replies);
                 }
                 if let Some(photos) = &active.photos {
                     replies.push(photos_reply(photos));
+                }
+                replies
+            }
+            // The trees opened so far: a Shared root's shares take writes
+            // as soon as each is open (D150).
+            RootState::Mounting(opening) => {
+                let trees = opening.trees.lock().clone();
+                let mut replies: Vec<control::TreeReply> =
+                    trees.iter().map(|tree| tree_reply(tree, None)).collect();
+                let shared = opening.shared.lock().clone();
+                if let Some(shared) = shared {
+                    shared_replies(&shared, &mut replies);
                 }
                 replies
             }
@@ -416,7 +449,7 @@ pub struct RootsContext {
     pub paths: ProfilePaths,
     pub config: Config,
     pub device: DeviceIdentity,
-    /// My Files' connectivity, shared by every tree (§9.6).
+    /// My Files' connectivity, shared by every tree (docs/design/09-sync-engine.md §9.6).
     pub health: Arc<Health>,
     /// My Files' bulk-read guard, shared by every tree (D111).
     pub scan: Arc<pdmount_core::scan::ScanGuard>,
@@ -427,8 +460,8 @@ pub struct RootsContext {
     /// `mount -o ro` of the daemon: every mount read-only.
     pub read_only: bool,
     pub home: PathBuf,
-    /// The daemon's conflict notifications (§10.8, M6.2).
-    pub conflicts: crate::conflict_notify::Announcer,
+    /// The daemon's conflict notifications (docs/design/10-multi-device-conflicts.md §10.8, M6.2).
+    pub conflicts: crate::notify::conflicts::Announcer,
 }
 
 /// The further mounts of a daemon.
@@ -663,7 +696,7 @@ impl Roots {
         // A session that ended from outside is stopped first.
         self.reap(index).await;
         self.settle(index).await;
-        let (config, mountpoint, read_only) = {
+        let (config, mountpoint, read_only, opening) = {
             let mut mounts = self.mounts.lock();
             if self.is_stopping() {
                 anyhow::bail!("the daemon is stopping");
@@ -673,9 +706,19 @@ impl Roots {
             }
             let mount = &mut mounts[index];
             let read_only = mount.begin_mount(option_ro, self.context.read_only)?;
-            (mount.config.clone(), mount.mountpoint.clone(), read_only)
+            let RootState::Mounting(opening) = &mount.state else {
+                unreachable!("begin_mount leaves the mount mounting");
+            };
+            (
+                mount.config.clone(),
+                mount.mountpoint.clone(),
+                read_only,
+                Arc::clone(opening),
+            )
         };
-        let opened = self.open_mount(&config, &mountpoint, read_only).await;
+        let opened = self
+            .open_mount(&config, &mountpoint, read_only, &opening)
+            .await;
         let late = {
             let mut mounts = self.mounts.lock();
             let mount = &mut mounts[index];
@@ -685,9 +728,10 @@ impl Roots {
                     return Err(error.context(format!("cannot mount {}", mountpoint.display())));
                 }
                 // A stop began meanwhile: it waits for this mount to end.
+                // A Shared root's shares stay listed, as while mounting.
                 Ok(active) if self.is_stopping() => {
                     mount.state = RootState::Unmounting {
-                        trees: active.trees.clone(),
+                        trees: active.all_trees(),
                         why: Leaving::Stop,
                     };
                     active
@@ -698,8 +742,10 @@ impl Roots {
                     let alone = active.trees.len() == 1;
                     for tree in &active.trees {
                         let place = match alone {
-                            true => crate::conflict_notify::Place::alone(&tree.name, &mountpoint),
-                            false => crate::conflict_notify::Place::folder(&tree.name, &mountpoint),
+                            true => crate::notify::conflicts::Place::alone(&tree.name, &mountpoint),
+                            false => {
+                                crate::notify::conflicts::Place::folder(&tree.name, &mountpoint)
+                            }
                         };
                         announce_tree(self, &tree.name, place, &tree.engine);
                         tree.engine.start_background_polled();
@@ -811,12 +857,13 @@ impl Roots {
 
     /// Opens a root's trees and mounts them. Their background work starts
     /// when the caller keeps the mount; a Shared root's starts with each
-    /// share it opens.
+    /// share it opens. `opening` gets each tree as it opens (D150).
     async fn open_mount(
         self: &Arc<Self>,
         config: &RootConfig,
         mountpoint: &Path,
         read_only: bool,
+        opening: &Opening,
     ) -> anyhow::Result<Box<Active>> {
         let session = self.session().context(WAITS_FOR_KEYRING)?;
         let specs = self.specs(config, &session.source)?;
@@ -831,6 +878,7 @@ impl Roots {
                     session,
                     config.pending_marker,
                     config.signature_mode(false),
+                    opening,
                 )
                 .await;
         }
@@ -847,7 +895,16 @@ impl Roots {
                 break;
             }
             match self.open_tree(&spec, &session, read_only).await {
-                Ok((engine, invalidations)) => opened.push((spec, engine, invalidations)),
+                Ok((engine, invalidations)) => {
+                    opening.trees.lock().push(OpenTree {
+                        name: spec.name.clone(),
+                        volume: spec.volume.clone(),
+                        own: spec.own,
+                        engine: Arc::clone(&engine),
+                        file: false,
+                    });
+                    opened.push((spec, engine, invalidations));
+                }
                 Err(error) => {
                     let error = format!("{error:#}");
                     tracing::warn!(tree = spec.name, error, "a tree did not open");
@@ -910,6 +967,7 @@ impl Roots {
         session: Session,
         pending_marker: bool,
         signatures: SignatureMode,
+        opening: &Opening,
     ) -> anyhow::Result<Box<Active>> {
         let target = mountpoint.to_owned();
         let config = self.context.config.clone();
@@ -930,6 +988,7 @@ impl Roots {
             read_only,
             pending_marker,
             signatures,
+            opening,
         )
         .await;
         Ok(Box::new(Active {
@@ -1013,7 +1072,7 @@ impl Roots {
             }
         };
         tree.start();
-        tokio::spawn(crate::signatures::announce(
+        tokio::spawn(crate::commands::signatures::announce(
             Some("Photos".to_owned()),
             tree.subscribe_signatures(),
         ));
@@ -1047,7 +1106,7 @@ impl Roots {
         }
     }
 
-    /// One tree's engine: its own store, staging and cache (§13.1), the
+    /// One tree's engine: its own store, staging and cache (docs/design/13-storage.md §13.1), the
     /// session's connectivity, and a config without My Files' path rules.
     async fn open_tree(
         &self,
@@ -1207,10 +1266,10 @@ impl Roots {
         );
         let noun = if count == 1 { "change" } else { "changes" };
         // The name is plain text in the summary; the body may be markup.
-        crate::notify::desktop(
+        crate::notify::client::desktop(
             &format!(
                 "PdMount: {count} {noun} to {} kept",
-                crate::notify::clean_name(name)
+                crate::notify::client::clean_name(name)
             ),
             "The share is gone, so they cannot be uploaded. `pdmount status` shows where they are.",
         );
@@ -1401,7 +1460,7 @@ impl Roots {
     /// The mounted trees that keep nodes whose signatures do not verify
     /// (D132), each named as `signatures list` shows its root: the
     /// mountpoint and, for a tree that is a folder of it, the folder.
-    pub fn signature_trees(&self) -> Vec<(String, crate::signatures::Tree)> {
+    pub fn signature_trees(&self) -> Vec<(String, crate::commands::signatures::Tree)> {
         let mounts = self.mounts.lock();
         let mut trees = Vec::new();
         for mount in mounts.iter() {
@@ -1412,11 +1471,14 @@ impl Roots {
             for tree in active.all_trees() {
                 trees.push((
                     format!("{place}/{}", tree.name),
-                    crate::signatures::Tree::Engine(tree.engine),
+                    crate::commands::signatures::Tree::Engine(tree.engine),
                 ));
             }
             if let Some(photos) = &active.photos {
-                trees.push((place, crate::signatures::Tree::Photos(Arc::clone(photos))));
+                trees.push((
+                    place,
+                    crate::commands::signatures::Tree::Photos(Arc::clone(photos)),
+                ));
             }
         }
         trees
@@ -1486,7 +1548,7 @@ impl Roots {
 pub struct CacheTarget {
     /// As `signatures list` names the tree's root.
     pub name: String,
-    pub tree: crate::signatures::Tree,
+    pub tree: crate::commands::signatures::Tree,
     /// The path in the tree; `None`: all of it.
     pub path: Option<String>,
 }
@@ -1540,7 +1602,7 @@ fn cache_targets(active: &Active, place: &Path, rel: &[&str]) -> Result<Vec<Cach
         let path = (!rel.is_empty()).then(|| format!("/{}", rel.join("/")));
         return Ok(vec![CacheTarget {
             name: place.display().to_string(),
-            tree: crate::signatures::Tree::Photos(Arc::clone(photos)),
+            tree: crate::commands::signatures::Tree::Photos(Arc::clone(photos)),
             path,
         }]);
     }
@@ -1562,7 +1624,7 @@ fn cache_targets(active: &Active, place: &Path, rel: &[&str]) -> Result<Vec<Cach
             };
             CacheTarget {
                 name,
-                tree: crate::signatures::Tree::Engine(Arc::clone(&tree.engine)),
+                tree: crate::commands::signatures::Tree::Engine(Arc::clone(&tree.engine)),
                 path,
             }
         })
@@ -1769,19 +1831,19 @@ impl Cleanups {
 
 /// Logs and announces what a further tree's engine reports, naming the
 /// tree: other devices' pending markers (D076; one notification per pass,
-/// D126) and new conflicts (§10.8, through the daemon's announcer, which
+/// D126) and new conflicts (docs/design/10-multi-device-conflicts.md §10.8, through the daemon's announcer, which
 /// shows the conflict at `place`). The tasks end with the engine.
 fn announce_tree(
     roots: &Roots,
     name: &str,
-    place: crate::conflict_notify::Place,
+    place: crate::notify::conflicts::Place,
     engine: &Arc<Engine>,
 ) {
-    tokio::spawn(crate::incoming::announce_in(
+    tokio::spawn(crate::notify::incoming::announce_in(
         Some(name.to_owned()),
         engine.subscribe_incoming(),
     ));
-    tokio::spawn(crate::signatures::announce(
+    tokio::spawn(crate::commands::signatures::announce(
         Some(name.to_owned()),
         engine.subscribe_signatures(),
     ));
@@ -2005,7 +2067,7 @@ mod tests {
         assert!(error_of(mount.begin_mount(Some(false), false)).ends_with("is being mounted"));
         assert!(error_of(mount.begin_unmount(Leaving::Command)).ends_with("is being mounted"));
         assert!(
-            matches!(mount.state, RootState::Mounting),
+            matches!(mount.state, RootState::Mounting(_)),
             "a refusal changes nothing"
         );
 
@@ -2047,6 +2109,58 @@ mod tests {
         mount
             .begin_mount(None, false)
             .expect("a failed mount can mount again");
+    }
+
+    /// D150: while a root is mounting, `status` keeps the `mounting` state
+    /// and lists the trees opened so far, as when mounted, with their
+    /// pending changes.
+    #[tokio::test]
+    async fn status_lists_the_trees_opened_while_mounting() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let options = EngineOptions::in_dir(
+            dir.path(),
+            Config::default(),
+            DeviceIdentity {
+                id: pdmount_core::device::Uuid::from_u128(6),
+                name: "mounting-test".into(),
+            },
+            system_clock(),
+        );
+        let (engine, _invalidations) = Engine::open(Arc::new(FakeBackend::new()), options)
+            .await
+            .expect("engine");
+        // A change queued, not uploaded: no executor runs.
+        engine
+            .ensure_listed(pdmount_core::vfs::ROOT_INO)
+            .await
+            .expect("list");
+        engine.reserve_inos(16).await.expect("inos");
+        engine
+            .mkdir(pdmount_core::vfs::ROOT_INO, b"new", 0o755)
+            .expect("mkdir");
+        let mut mount = test_mount(false);
+        mount.begin_mount(None, false).expect("from unmounted");
+        let reply = mount.reply(false, false, &HashMap::new());
+        assert_eq!(reply.state, "mounting");
+        assert!(reply.trees.is_empty(), "nothing opened yet");
+        let RootState::Mounting(opening) = &mount.state else {
+            panic!("not mounting");
+        };
+        opening.trees.lock().push(OpenTree {
+            name: "First".into(),
+            volume: MAIN_VOLUME.into(),
+            own: true,
+            engine: Arc::clone(&engine),
+            file: false,
+        });
+        let reply = mount.reply(false, false, &HashMap::new());
+        assert_eq!(reply.state, "mounting");
+        assert_eq!(reply.trees.len(), 1);
+        let tree = &reply.trees[0];
+        assert_eq!(tree.name, "First");
+        assert!(tree.writable && tree.error.is_none());
+        assert_eq!((tree.pending, tree.parked), (1, 0));
+        engine.shutdown().await.expect("shutdown");
     }
 
     #[test]

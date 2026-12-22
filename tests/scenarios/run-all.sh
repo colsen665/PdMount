@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs scenarios in verify modes and prints one line per run (DESIGN.md §15.3).
+# Runs scenarios in verify modes and prints one line per run (docs/design/15-testing-strategy.md §15.3).
 #
 # Usage: tests/scenarios/run-all.sh [scenario ...]
 #   SCENARIOS  default when no arguments: every scenario (the M scenarios m1..m7, e2 and the X

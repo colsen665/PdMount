@@ -3,7 +3,7 @@
 use super::*;
 
 impl Engine {
-    /// Connectivity of the drive (§9.6).
+    /// Connectivity of the drive (docs/design/09-sync-engine.md §9.6).
     pub fn health(&self) -> &Arc<Health> {
         &self.health
     }
@@ -126,7 +126,7 @@ impl Engine {
 
     /// Runs `reply` once the store rows the current request queued are
     /// committed, so a crash of the daemon loses nothing the kernel was told
-    /// (§5.6). On the hot path that is what this thread queued; elsewhere,
+    /// (docs/design/05-low-latency.md §5.6). On the hot path that is what this thread queued; elsewhere,
     /// everything queued so far.
     pub fn after_commit(&self, reply: impl FnOnce() + Send + 'static) {
         self.after_commit_kept(move |_| reply());

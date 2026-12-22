@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G6, read side (DESIGN.md §15.3): clone the bare repository from the mount,
+# G6, read side (docs/design/15-testing-strategy.md §15.3): clone the bare repository from the mount,
 # by path and by file:// URL, and fsck the clones.
 source "$(dirname "$0")/lib.sh"
 ensure_dataset

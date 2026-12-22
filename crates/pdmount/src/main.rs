@@ -1,50 +1,41 @@
-//! `pdmount` command-line interface (DESIGN.md §14).
+//! `pdmount` command-line interface (docs/design/14-cli-socket-operations.md §14).
+//!
+//! # Module map
+//!
+//! - `main.rs` (here): the CLI (docs/design/14-cli-socket-operations.md §14.2); the `fake` subcommands in
+//!   `fake-backend` builds.
+//! - `daemon`: the mount daemon: `mount`, `unmount`, `reset` (docs/design/14-cli-socket-operations.md §14.4; its
+//!   map in `daemon.rs`).
+//! - `mounts`: mount-table lookups (docs/design/14-cli-socket-operations.md §14.4.10).
+//! - `control`: the control socket (docs/design/14-cli-socket-operations.md §14.3).
+//! - `roots`: further roots: their trees, engines and mounts in the daemon
+//!   (docs/design/14-cli-socket-operations.md §14.5, D110).
+//! - `service`: the daemon under a service manager or the desktop session,
+//!   and its stop (docs/design/14-cli-socket-operations.md §14.4; map in `service/mod.rs`).
+//! - `session`: the Proton session, its secrets and the desktop bus (docs/design/12-authentication-session.md §12;
+//!   map in `session/mod.rs`).
+//! - `notify`: desktop notifications (docs/design/14-cli-socket-operations.md §14.4.3; map in `notify/mod.rs`).
+//! - `commands`: the commands: control-socket clients, and those that run
+//!   without a daemon (docs/design/14-cli-socket-operations.md §14.2; map in `commands/mod.rs`).
+//! - `probes`: probes of the real account (test builds; map in
+//!   `probes/mod.rs`).
+//! - `test_support`: helpers for unit tests (test builds).
 
-mod access;
-mod auth;
-mod autostart;
-mod bus;
-mod cache;
-mod conflict_notify;
-mod conflicts;
+mod commands;
 mod control;
-mod credentials;
 mod daemon;
-mod doctor;
-mod downloads;
-mod flush;
-mod incoming;
-mod keywait;
-mod logind;
-#[cfg(feature = "fake-backend")]
-mod logind_stub;
 mod mounts;
 mod notify;
-#[cfg(any(test, feature = "fake-backend"))]
-mod notify_stub;
-mod notify_watch;
-mod pins;
 #[cfg(test)]
-mod probe;
-#[cfg(test)]
-mod probe_parity;
-#[cfg(test)]
-mod probe_roots;
-mod queue;
-mod resume;
+mod probes;
 mod roots;
-mod secret_cache;
 mod service;
 mod session;
-mod signatures;
-mod stats;
-mod status;
-mod supervise;
 #[cfg(test)]
 mod test_support;
-mod trash;
 
 use clap::{Args, Parser, Subcommand};
+use commands::{access, cache, conflicts, doctor, pins, queue, signatures, stats, status, trash};
 use pdmount_core::config::BrowserMode;
 use pdmount_core::engine::queue::QueueTarget;
 use pdmount_core::{Config, Profile, ProfilePaths};
@@ -111,7 +102,7 @@ enum Command {
         command: Option<AutostartCommand>,
     },
     /// Run this profile as an OpenRC or systemd user service; without an argument, show the state.
-    Service(service::ServiceArgs),
+    Service(service::install::ServiceArgs),
     /// The desktop session and the profile's daemon.
     #[command(subcommand)]
     Session(SessionCommand),
@@ -140,7 +131,7 @@ enum Command {
     /// The account's trash (Proton only, while not mounted).
     #[command(subcommand)]
     Trash(TrashCommand),
-    /// Test builds: manage a persisted fake drive (DESIGN.md §15.1).
+    /// Test builds: manage a persisted fake drive (docs/design/15-testing-strategy.md §15.1).
     #[cfg(feature = "fake-backend")]
     #[command(subcommand)]
     Fake(FakeCommand),
@@ -764,7 +755,7 @@ struct MountArgs {
     /// A service manager of this kind runs the daemon: `unmount` then refuses and names the
     /// service's stop command (D093). Passed by the unit files of `pdmount service`.
     #[arg(long, value_name = "MANAGER", requires = "foreground")]
-    service: Option<supervise::Manager>,
+    service: Option<service::supervise::Manager>,
     /// Tell the supervisor when the mount answers: write a newline to this descriptor and close
     /// it (OpenRC's `notify="fd:3"`). `$NOTIFY_SOCKET` (systemd, OpenRC `socket:ready`) is
     /// answered with `READY=1` without an option.
@@ -846,7 +837,7 @@ fn init_logging(verbose: u8) {
         .init();
 }
 
-/// The SDK whose log records may carry secrets (DESIGN.md §12.4).
+/// The SDK whose log records may carry secrets (docs/design/12-authentication-session.md §12.4).
 const SDK_SECRET_TARGET: &str = "proton_sdk_rs2";
 
 /// The log filter: `RUST_LOG` when it parses, else the level from `-v`.
@@ -1062,10 +1053,10 @@ async fn fake_command(command: FakeCommand) -> anyhow::Result<ExitCode> {
         FakeCommand::Fault(command) => fake_fault(command)?,
         FakeCommand::Profile(args) => fake_profile(args)?,
         FakeCommand::Logind(LogindCommand::Serve { log, refuse }) => {
-            logind_stub::serve(log, refuse).await?
+            service::logind_stub::serve(log, refuse).await?
         }
         FakeCommand::Logind(LogindCommand::Prepare { active }) => {
-            logind_stub::prepare(active).await?
+            service::logind_stub::prepare(active).await?
         }
         FakeCommand::Notifications(NotificationsCommand::Serve {
             log,
@@ -1074,22 +1065,22 @@ async fn fake_command(command: FakeCommand) -> anyhow::Result<ExitCode> {
             no_markup,
             delay_ms,
         }) => {
-            let options = notify_stub::Options {
+            let options = notify::stub::Options {
                 no_actions,
                 no_markup,
                 delay: std::time::Duration::from_millis(delay_ms),
                 ..Default::default()
             };
-            notify_stub::serve(bus, log, options).await?
+            notify::stub::serve(bus, log, options).await?
         }
         FakeCommand::Notifications(NotificationsCommand::Invoke {
             id,
             action,
             reason,
             bus,
-        }) => notify_stub::emit(bus, id, action, reason).await?,
+        }) => notify::stub::emit(bus, id, action, reason).await?,
         FakeCommand::Notifications(NotificationsCommand::FileManager { log, bus }) => {
-            notify_stub::serve_file_manager(bus, log).await?
+            notify::stub::serve_file_manager(bus, log).await?
         }
         FakeCommand::Changes { after, dir } => {
             for (seq, change) in FakeBackend::open(&dir)?.changes_since(after) {
@@ -1282,10 +1273,10 @@ fn home_dir() -> anyhow::Result<std::path::PathBuf> {
 }
 
 async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    credentials::set_mode(match (cli.allow_file_secrets, cli.force_file_secrets) {
-        (_, true) => credentials::SecretsMode::ForceFile,
-        (true, _) => credentials::SecretsMode::AllowFile,
-        _ => credentials::SecretsMode::Keyring,
+    session::credentials::set_mode(match (cli.allow_file_secrets, cli.force_file_secrets) {
+        (_, true) => session::credentials::SecretsMode::ForceFile,
+        (true, _) => session::credentials::SecretsMode::AllowFile,
+        _ => session::credentials::SecretsMode::Keyring,
     });
     let paths = ProfilePaths::for_current_user(cli.profile.clone())?;
     match cli.command {
@@ -1300,7 +1291,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             {
                 return Ok(code);
             }
-            let logged_in = session::login(&paths, browser).await?;
+            let logged_in = session::proton::login(&paths, browser).await?;
             println!(
                 "Logged in as {} (profile {}, session stored in {}).",
                 logged_in.session.username, paths.profile, logged_in.storage
@@ -1308,14 +1299,14 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Logout => {
-            match session::logout(&paths).await? {
-                session::LogoutOutcome::WasNotLoggedIn => {
+            match session::proton::logout(&paths).await? {
+                session::proton::LogoutOutcome::WasNotLoggedIn => {
                     println!("Profile {} was not logged in.", paths.profile);
                 }
-                session::LogoutOutcome::LoggedOut { revoked: true } => {
+                session::proton::LogoutOutcome::LoggedOut { revoked: true } => {
                     println!("Logged out; the session was ended on the server.");
                 }
-                session::LogoutOutcome::LoggedOut { revoked: false } => {
+                session::proton::LogoutOutcome::LoggedOut { revoked: false } => {
                     println!(
                         "Logged out locally; the session could not be ended on the server \
                          (it expires on its own)."
@@ -1331,7 +1322,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 println!("{report}");
             }
             // Also when the daemon does not answer (D109).
-            if let Some(stray) = supervise::openrc_stray(&paths) {
+            if let Some(stray) = service::supervise::openrc_stray(&paths) {
                 eprintln!("warning: {stray}");
             }
             let report = report?;
@@ -1358,7 +1349,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     &args.backend,
                     textfile,
                     read_only,
-                    &supervise::Supervision {
+                    &service::supervise::Supervision {
                         service: args.service,
                         notify_socket: std::env::var_os("NOTIFY_SOCKET"),
                         notify_fd: args.notify_fd,
@@ -1474,17 +1465,17 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Command::Autostart { command } => match command {
             Some(AutostartCommand::Enable) => {
-                supervise::refuse_autostart_over_service(&paths)?;
-                autostart::enable(&paths)
+                service::supervise::refuse_autostart_over_service(&paths)?;
+                service::autostart::enable(&paths)
             }
-            Some(AutostartCommand::Disable) => autostart::disable(&paths),
-            None => Ok(autostart::show(&paths)),
+            Some(AutostartCommand::Disable) => service::autostart::disable(&paths),
+            None => Ok(service::autostart::show(&paths)),
         },
         Command::Service(args) => {
             let config = Config::load(&paths.config_file())?;
-            service::run(&paths, args, &config, &home_dir()?)
+            service::install::run(&paths, args, &config, &home_dir()?)
         }
-        Command::Session(SessionCommand::Attach) => keywait::attach(&paths).await,
+        Command::Session(SessionCommand::Attach) => session::keywait::attach(&paths).await,
         Command::KeyringHelper => unreachable!("handled in main"),
         Command::Sync { timeout, path } => {
             let config = Config::load(&paths.config_file())?;
@@ -1586,13 +1577,14 @@ fn main() -> ExitCode {
         // failed start too, not retried (D109).
         Err(error) if error.use_stderr() && under_service_flag(std::env::args_os()) => {
             let _ = error.print();
-            return ExitCode::from(supervise::START_FAILED_EXIT);
+            return ExitCode::from(service::supervise::START_FAILED_EXIT);
         }
         Err(error) => error.exit(),
     };
     // No logging and no runtime: one keyring call, its answer on stdout.
     if matches!(cli.command, Command::KeyringHelper) {
-        let ok = credentials::keyring_helper(std::io::stdin().lock(), std::io::stdout().lock());
+        let ok =
+            session::credentials::keyring_helper(std::io::stdin().lock(), std::io::stdout().lock());
         return if ok {
             ExitCode::SUCCESS
         } else {
@@ -1614,7 +1606,7 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("error: cannot start the async runtime: {error}");
-            return supervise::failure_exit(service);
+            return service::supervise::failure_exit(service);
         }
     };
     // Run on a worker thread so the large stack applies.
@@ -1629,11 +1621,11 @@ fn main() -> ExitCode {
         Ok(Ok(code)) => code,
         Ok(Err(error)) => {
             eprintln!("error: {error:#}");
-            supervise::failure_exit(service)
+            service::supervise::failure_exit(service)
         }
         Err(join_error) => {
             eprintln!("error: {join_error}");
-            supervise::failure_exit(service)
+            service::supervise::failure_exit(service)
         }
     }
 }

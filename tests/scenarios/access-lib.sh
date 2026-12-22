@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Helpers for the access-rule scenarios A1-A6 (DESIGN.md §11, §15.3).
+# Helpers for the access-rule scenarios A1-A6 (docs/design/11-access-control.md §11, docs/design/15-testing-strategy.md §15.3).
 # Rules are local state: `reset --keep-login` removes them, so in fresh mode
 # the scenarios check only what reached the backend. Device B of the `second`
 # mode never had the rules, so it is checked like a fresh mount.

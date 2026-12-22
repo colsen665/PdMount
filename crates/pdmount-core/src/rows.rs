@@ -1,4 +1,4 @@
-//! Inode rows in the store (DESIGN.md §13.2): the `inodes` table holds the
+//! Inode rows in the store (docs/design/13-storage.md §13.2): the `inodes` table holds the
 //! local state of every attached node and tombstone, `remote` the last
 //! known remote state, keyed by link, and `signatures` the failed
 //! signatures of that state (D132), next to it.
@@ -55,8 +55,9 @@ pub fn write_rows(conn: &Connection, rows: &[(Ino, Option<NodeRow>)]) -> rusqlit
     let mut upsert = conn.prepare_cached(
         "INSERT OR REPLACE INTO inodes(ino, kind, parent_ino, name, link_id, mode, mtime_ns, ctime_ns, size,
              listed, local_only, deleted, content_gen, meta_gen, uploaded_content_gen, uploaded_meta_gen,
-             deferred_error, atime_ns, remote_newer)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+             deferred_error, atime_ns, remote_newer, content_link, content_rev)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+                 ?20, ?21)",
     )?;
     let mut upsert_remote = conn.prepare_cached(
         "INSERT OR REPLACE INTO remote(link_id, parent_link, name, name_hash, kind, active_rev, size, mtime_ns,
@@ -89,6 +90,11 @@ pub fn write_rows(conn: &Connection, rows: &[(Ino, Option<NodeRow>)]) -> rusqlit
             row.deferred_error,
             row.atime.map_or(0, system_time_to_ns),
             row.remote_newer,
+            row.kept_content.as_ref().map(|(link, _)| link.0.as_str()),
+            row.kept_content
+                .as_ref()
+                .and_then(|(_, rev)| rev.as_ref())
+                .map(|rev| rev.0.as_str()),
         ])?;
         if let Some(remote) = &row.remote {
             upsert_remote.execute(params![
@@ -149,7 +155,8 @@ pub fn load_rows(conn: &Connection) -> rusqlite::Result<Vec<NodeRow>> {
                 i.local_only, i.deleted, i.content_gen, i.meta_gen, i.uploaded_content_gen,
                 i.uploaded_meta_gen, i.deferred_error,
                 r.link_id, r.parent_link, r.name, r.name_hash, r.active_rev, r.size, r.mtime_ns, r.mode, r.sha1,
-                i.atime_ns, i.remote_newer, s.parts, s.signer, s.digest, r.key_material
+                i.atime_ns, i.remote_newer, s.parts, s.signer, s.digest, r.key_material,
+                i.content_link, i.content_rev
          FROM inodes i LEFT JOIN remote r ON r.link_id = i.link_id
               LEFT JOIN signatures s ON s.link_id = r.link_id",
     )?;
@@ -206,6 +213,13 @@ pub fn load_rows(conn: &Connection) -> rusqlite::Result<Vec<NodeRow>> {
                 deferred_error: row.get(15)?,
                 remote_newer: row.get(26)?,
                 remote,
+                kept_content: match row.get::<_, Option<String>>(31)? {
+                    Some(link) => Some((
+                        LinkId(link),
+                        row.get::<_, Option<String>>(32)?.map(RevisionId),
+                    )),
+                    None => None,
+                },
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -237,7 +251,37 @@ mod tests {
             deferred_error: None,
             remote_newer,
             remote: None,
+            kept_content: None,
         }
+    }
+
+    /// D151: a file kept with the drive's content keeps its revision.
+    #[test]
+    fn rows_round_trip_the_kept_content() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = Store::open(&dir.path().join("state.db")).expect("open");
+        store
+            .read(|conn| {
+                let kept = (LinkId("old".into()), Some(RevisionId("r1".into())));
+                let mut rows = vec![row(2, false), row(3, false), row(4, false)];
+                rows[0].kept_content = Some(kept.clone());
+                rows[1].kept_content = Some((LinkId("empty".into()), None));
+                let rows: Vec<_> = rows.into_iter().map(|row| (row.ino, Some(row))).collect();
+                write_rows(conn, &[(ROOT_INO, Some(row(ROOT_INO, false)))])?;
+                write_rows(conn, &rows)?;
+                let loaded = load_rows(conn)?;
+                let kept_of = |ino| {
+                    loaded
+                        .iter()
+                        .find(|row| row.ino == ino)
+                        .map(|row| row.kept_content.clone())
+                };
+                assert_eq!(kept_of(2), Some(Some(kept)));
+                assert_eq!(kept_of(3), Some(Some((LinkId("empty".into()), None))));
+                assert_eq!(kept_of(4), Some(None));
+                Ok(())
+            })
+            .expect("rows");
     }
 
     #[test]

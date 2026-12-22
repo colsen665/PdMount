@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Operations (DESIGN.md §14.4, D062): a running upload finishes during the
+# Operations (docs/design/14-cli-socket-operations.md §14.4, D062): a running upload finishes during the
 # shutdown within `timeouts.shutdown_grace`, and is retried at the next mount
 # when the grace is too short; `mount -o ro`; the status lines.
 source "$(dirname "$0")/lib.sh"

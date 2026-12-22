@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G1 (DESIGN.md §15.3): `git init` in the mount probes the filesystem:
+# G1 (docs/design/15-testing-strategy.md §15.3): `git init` in the mount probes the filesystem:
 # core.filemode=true, core.symlinks=false, core.ignorecase=false.
 source "$(dirname "$0")/lib.sh"
 prepare_mount

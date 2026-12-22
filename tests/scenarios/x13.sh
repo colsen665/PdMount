@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X13 (DESIGN.md §15.3, D102, D106): the desktop's session bus handed to the
+# X13 (docs/design/15-testing-strategy.md §15.3, D102, D106): the desktop's session bus handed to the
 # daemon, and a daemon that starts without a keyring. Two private session
 # buses: A is the daemon's own (as the OpenRC user bus), without a Secret
 # Service or a notification server; B is the desktop's, where gnome-keyring

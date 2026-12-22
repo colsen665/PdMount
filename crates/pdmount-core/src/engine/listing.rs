@@ -124,6 +124,8 @@ impl Engine {
         self.persist(&rows);
         if !rows.is_empty() {
             self.pins_changed();
+            // A file kept by the conflict rule in a local-only folder (D151).
+            self.hold_local_content(&rows);
         }
         for ino in &rows {
             if self.journal_relevant(*ino) {
@@ -166,7 +168,7 @@ impl Engine {
     }
 
     /// Settles nodes that were removed or moved remotely while they have
-    /// local changes (§10.5): a removed subtree is kept as its minimal chain
+    /// local changes (docs/design/10-multi-device-conflicts.md §10.5): a removed subtree is kept as its minimal chain
     /// of pending items and uploaded again; a node that only moved follows
     /// the move at the next listing of its new folder.
     ///

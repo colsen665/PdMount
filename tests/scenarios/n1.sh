@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# N1 (DESIGN.md §15.3, §8.7): link and symlink give EPERM,
+# N1 (docs/design/15-testing-strategy.md §15.3, docs/design/08-namespace-operations.md §8.7): link and symlink give EPERM,
 # renameat2(RENAME_EXCHANGE) EINVAL, renameat2(RENAME_NOREPLACE) onto an
 # existing file EEXIST; nothing changes.
 source "$(dirname "$0")/lib.sh"

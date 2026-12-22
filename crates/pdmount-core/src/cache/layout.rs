@@ -1,4 +1,4 @@
-//! Block keys, priorities and the block layout of a revision (DESIGN.md §6.1).
+//! Block keys, priorities and the block layout of a revision (docs/design/06-read-path.md §6.1).
 
 use super::*;
 
@@ -31,7 +31,7 @@ impl BlockKey {
     }
 }
 
-/// Priority classes with separate download permits (§6.4).
+/// Priority classes with separate download permits (docs/design/06-read-path.md §6.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Priority {
     Interactive,
@@ -63,7 +63,7 @@ pub(super) fn store_layout(store: &Store, link: &LinkId, rev: &RevisionId, layou
     });
 }
 
-/// Where each block of a revision sits in the file (§6.1).
+/// Where each block of a revision sits in the file (docs/design/06-read-path.md §6.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
     pub blocks: Vec<BlockSpan>,
@@ -72,7 +72,7 @@ pub struct Layout {
 impl Layout {
     /// Uses the declared plaintext sizes when every block has one; otherwise
     /// assumes 4 MiB blocks. Either way the blocks must add up to
-    /// `file_size`. Declared sizes are the uploader's claim (§6.1): a block
+    /// `file_size`. Declared sizes are the uploader's claim (docs/design/06-read-path.md §6.1): a block
     /// above 4 MiB, an empty block before the last, or a sum other than the
     /// file size is an integrity failure, so no claim sizes a buffer. No
     /// blocks at all take the second path, so they hold only an empty file.

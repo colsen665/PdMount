@@ -1,4 +1,4 @@
-//! Device identity (DESIGN.md §10.2): a name for conflict copies and a
+//! Device identity (docs/design/10-multi-device-conflicts.md §10.2): a name for conflict copies and a
 //! stable random id that becomes the SDK client UID (`pdmount-<id>`), which
 //! the server records as `ClientUID` on drafts.
 

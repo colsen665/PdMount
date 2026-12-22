@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A6 (DESIGN.md §15.3, §11.4): open a file for writing, write, set its
+# A6 (docs/design/15-testing-strategy.md §15.3, docs/design/11-access-control.md §11.4): open a file for writing, write, set its
 # parent `ro`, write again (EROFS), close. The first write still uploads.
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/access-lib.sh"

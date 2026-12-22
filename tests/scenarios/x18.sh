@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X18 (DESIGN.md §6.3, §15.3, D132 amended, D144): nodes whose signatures do
+# X18 (docs/design/06-read-path.md §6.3, docs/design/15-testing-strategy.md §15.3, D132 amended, D144): nodes whose signatures do
 # not verify, on the fake. A file whose content (its active revision's
 # extended attributes) and a folder whose key "do not verify" (the fake
 # marks them) are listed and stat, but open, rename, delete, a create
@@ -81,7 +81,7 @@ printf 'hidden\n' >"$work/hidden.txt"
 "$PDMOUNT" fake create --path "$remote/deep/sub/hidden.txt" --from "$work/hidden.txt" "$FAKE_DIR"
 event_barrier
 wait_visible "$area/dir/b.txt" 120
-# No `ls` of deep: its listing would prefetch sub's (§5.3), and hidden.txt must stay unseen.
+# No `ls` of deep: its listing would prefetch sub's (docs/design/05-low-latency.md §5.3), and hidden.txt must stay unseen.
 
 step "their signatures stop verifying"
 log_mark

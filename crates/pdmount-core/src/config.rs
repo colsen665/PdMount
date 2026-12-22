@@ -1,5 +1,5 @@
 //! Profile configuration file `~/.config/pdmount/<profile>.toml`
-//! (DESIGN.md Appendix B). Every key is optional; unknown keys are rejected
+//! (docs/design/appendix-b-configuration.md). Every key is optional; unknown keys are rejected
 //! so that typos do not silently fall back to defaults.
 
 use crate::units::{ByteSize, HumanDuration};
@@ -152,7 +152,7 @@ pub struct AuthConfig {
 }
 
 /// Whether the sign-in link is opened in the default browser. The link is
-/// always printed as well (DESIGN.md §12.2).
+/// always printed as well (docs/design/12-authentication-session.md §12.2).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BrowserMode {
@@ -167,7 +167,7 @@ pub enum BrowserMode {
 #[serde(default, deny_unknown_fields)]
 pub struct AccessConfig {
     pub default: AccessMode,
-    /// Rules imported at mount time (DESIGN.md §11.5).
+    /// Rules imported at mount time (docs/design/11-access-control.md §11.5).
     pub rule: Vec<AccessRuleConfig>,
 }
 
@@ -206,7 +206,7 @@ impl Default for CacheConfig {
     }
 }
 
-/// The bulk-read guard (DESIGN.md §6.4, D081, D111): many different files
+/// The bulk-read guard (docs/design/06-read-path.md §6.4, D081, D111): many different files
 /// opened in quick succession are a scan, whose first bytes are read below
 /// interactive priority, one download at a time, without readahead and in
 /// a limited share of the disk cache.
@@ -260,7 +260,7 @@ impl Default for UploadConfig {
 }
 
 /// When a mode/mtime-only change of a clean file creates a new revision
-/// (DESIGN.md §8.5): `always`, `never` or `max_size:<size>`.
+/// (docs/design/08-namespace-operations.md §8.5): `always`, `never` or `max_size:<size>`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MetaRevisionPolicy {
     #[default]
@@ -334,7 +334,7 @@ impl FsyncConfig {
     }
 }
 
-/// DESIGN.md §5.6, decision D012.
+/// docs/design/05-low-latency.md §5.6, decision D012.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FsyncMode {
@@ -378,10 +378,10 @@ pub struct SyncConfig {
     /// Event polling interval; never below the official clients' 30 s
     /// (D033).
     pub poll_interval: HumanDuration,
-    /// Time between connectivity probes while offline or signed out (§9.6).
+    /// Time between connectivity probes while offline or signed out (docs/design/09-sync-engine.md §9.6).
     pub probe_interval: HumanDuration,
     /// Leave `.pdmount/<device id>.pending` in the root when a stop's grace
-    /// runs out with changes left (§14.4, D076). Off by default: it adds a
+    /// runs out with changes left (docs/design/14-cli-socket-operations.md §14.4, D076). Off by default: it adds a
     /// visible folder to the drive. Markers of other devices are always read.
     pub pending_marker: bool,
 }
@@ -421,7 +421,7 @@ impl Default for TimeoutConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct StatsConfig {
     /// Prometheus textfile written every 15 s; `~/` is expanded. Empty:
-    /// off (DESIGN.md §5.8).
+    /// off (docs/design/05-low-latency.md §5.8).
     pub prometheus_textfile: String,
 }
 
@@ -448,7 +448,7 @@ impl Default for PhotosConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct NotifyConfig {
     /// A notification for each conflict the user has to look at (state
-    /// `open`, DESIGN.md §10.8); `false` turns them off.
+    /// `open`, docs/design/10-multi-device-conflicts.md §10.8); `false` turns them off.
     pub conflicts: bool,
     /// The conflict's file and tree in its text; `false` leaves them out
     /// (a lock screen that shows notifications).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G3 (DESIGN.md §15.3): a commit loop inside the mount (adds, changes,
+# G3 (docs/design/15-testing-strategy.md §15.3): a commit loop inside the mount (adds, changes,
 # renames, chmod +x); `git log` hashes are identical in every verify mode.
 source "$(dirname "$0")/lib.sh"
 prepare_mount

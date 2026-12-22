@@ -1,4 +1,4 @@
-//! Engine errors and their errno mapping (DESIGN.md Appendix A).
+//! Engine errors and their errno mapping (docs/design/appendix-a-error-mapping.md).
 
 use nix::libc;
 use pdmount_backend::BackendError;
@@ -35,7 +35,7 @@ pub enum CoreError {
     /// No inode number is reserved; the slow path reserves more.
     #[error("no inode numbers reserved")]
     NeedsInos,
-    /// A stored errno, returned as is (deferred upload errors, §7.8).
+    /// A stored errno, returned as is (deferred upload errors, docs/design/07-write-path.md §7.8).
     #[error("error {0}")]
     Errno(i32),
     #[error("name is not valid UTF-8")]

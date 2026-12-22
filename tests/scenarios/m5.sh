@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M5 (DESIGN.md §15.3, §10.5): rename/rename, on the fake only (A has to be
+# M5 (docs/design/15-testing-strategy.md §15.3, docs/design/10-multi-device-conflicts.md §10.5): rename/rename, on the fake only (A has to be
 # offline). A renames a file while it cannot reach the drive, B renames the
 # same file to another name and uploads. The first committer wins: only B's
 # name exists on both devices, and A lists one `rename_rename`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The daemon under a supervisor (DESIGN.md §14.4, D093): readiness through
+# The daemon under a supervisor (docs/design/14-cli-socket-operations.md §14.4, D093): readiness through
 # NOTIFY_SOCKET and --notify-fd, `unmount` refusing under a service,
 # --clear-stale after kill -9 and its gate. The foreground daemons here are
 # started by hand, as a service manager would.

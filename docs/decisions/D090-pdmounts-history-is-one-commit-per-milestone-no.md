@@ -1,0 +1,18 @@
+# D090 — PdMount's history is one commit per milestone; no references to local files or machine details in the repository
+- **Status:** accepted
+- **Decided by:** user
+- **Date:** 2026-11-01
+- **Context:** PdMount goes public. Local paths in its documents or history would point an attacker at what to steal, so the user asked for a rewrite before publication.
+- **Decision:**
+  - The repository has one commit per milestone (M0–M4) and one for the GitHub setup, each a cleaned tree.
+  - References to local files never go in documents or git history, SSH key paths included. Locations go in the gitignored `.pdmount-local.env` (AGENTS.md, "Local paths"); an agent that cannot find one asks the user and stores it there. `tests/fsx.sh` and `tests/pjdfstest.sh` read theirs from it.
+  - PdMount's own paths, standard system paths and test values stay: they describe the software on any machine.
+  - Machine details stay limited to the operating system and filesystem, on which design and test choices depend (Gentoo, btrfs); citations of Linux source versions stay. Disk models, device names and usernames stay out.
+  - `docs/security/` stays in the repository unless it reveals details of the local system. The repository is public; the user reviews before each publication step of this rewrite.
+  - A Betterleaks scan covers the whole history before publication, with rules for credentials and for local references. False positives are exempted by pattern, never by private value, in the tracked `.betterleaks.toml` and `.betterleaksignore`.
+- **Alternatives:** One commit for everything (loses the outline). Filtering all 123 commits (keeps log and bisect, but relies on patterns finding everything).
+- **Consequences:**
+  - Commit-level history before 2026-11-01 is gone from the repository, and so are the tags `m3-start` and `m4-start`. Hashes of PdMount commits in older documents, such as `docs/handoff-log.md`, resolve nowhere; hashes of fork commits still do.
+  - A new checkout needs `.pdmount-local.env` before it can push or run fsx or pjdfstest.
+  - Only the top commit was built and tested. The M0–M4 commits are snapshots that pin the fork's `pin/*` tags; they may not build.
+- **Refs:** AGENTS.md "Git", "Local paths"; D089.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M1 (DESIGN.md §15.3, §10.5): edit/edit. Device B has a file open for writing
+# M1 (docs/design/15-testing-strategy.md §15.3, docs/design/10-multi-device-conflicts.md §10.5): edit/edit. Device B has a file open for writing
 # and has written to it; device A writes the same file and uploads. B learns
 # of the new revision while the file is open (event stream), and its upload
 # after the close finds another revision. The server version stays at the

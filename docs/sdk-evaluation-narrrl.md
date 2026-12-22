@@ -86,7 +86,7 @@ in a fork of narrrl.
 Counts: **has it** 6 (P1, P3, P7, P9, P15, P16), **lacks it** 4 (P6, P11, P14, P17), **differs** 9 (P2, P4, P5, P8, P10,
 P12, P13, P18, P19).
 
-### 2.2 Findings F1–F16 (DESIGN §2.2)
+### 2.2 Findings F1–F16 (docs/design/02-background-findings.md §2.2)
 
 | Finding | narrrl | Evidence |
 |---|---|---|
@@ -202,7 +202,7 @@ Nothing blocks the further roots; the adapter work is part of §7.
   call it through `ApiHttpClient::get` (`nsdk/http.rs:338`), which is public and brings refresh and retries. The same
   holds for PdMount's own `TimelineClient`.
 
-## 4. Auth and secrets (DESIGN §12, D029)
+## 4. Auth and secrets (docs/design/12-authentication-session.md §12, D029)
 
 | Item | narrrl | What a switch needs |
 |---|---|---|
@@ -253,7 +253,7 @@ Checked in a scratch crate outside the repository that depends on both crates at
   deliberately diverged (`:24-49`); `scripts/upstream-sync.sh` lists the commits to triage. rs2's baseline is older
   (`js/v0.22.2`). Deliberate divergences that matter here: the entity cache is kept (`:31`), and `NodeMoveItem` has no
   current parent or name (`:40`).
-- **Operational rules (`cs/README.md:40-47`, DESIGN §2.4):**
+- **Operational rules (`cs/README.md:40-47`, docs/design/02-background-findings.md §2.4):**
   - `x-pm-appversion` is a required configuration field, sent on every API request (`nsdk/config.rs:93`,
     `nsdk/http.rs:501`).
   - Event-based sync: `enumerate_events`, `EventManager`.
@@ -274,11 +274,11 @@ Checked in a scratch crate outside the repository that depends on both crates at
 | Area | Work |
 |---|---|
 | Proton adapter (`crates/pdmount-backend/src/proton.rs`, 2451 lines; §3.2) | Most of it rewritten. `account`/`root`: `get_my_files_folder`. `list_children`: `enumerate_folder_children_node_uids` plus `enumerate_nodes`. `get_nodes`: `enumerate_nodes`, name hashes from P14'. `blocks`/`fetch_block_into`: a `RevisionReader` memoized per revision in place of the `BlockMap`, a block read as a byte range, integrity from P2'/P17'. `upload_new`/`upload_revision`: the streaming uploads with P6', P11' and the mode patch (the expected-SHA-1 check moves to PdMount). `create_folder`: as is. `rename`: P14'. `trash`, `revisions`, `latest_event_id`, `poll_events` (§3.3), `storage_info` (`quota`): direct. `map_error` becomes a match on `ProtonError`. Shares and Photos move to narrrl's calls (§3.8). Its unit tests are rewritten |
-| Auth and credentials (`crates/pdmount/src/session.rs`, `auth.rs`, `credentials.rs`, `secret_cache.rs`) | The web sign-in ported from rs2 (§4); `StoredCredentials` replaced; D085's store holds `KeyPassphrases`; the token saver, proactive refresh and log filter adapted. One new login per profile, or a one-time migration |
+| Auth and credentials (`crates/pdmount/src/session/`: `proton.rs`, `auth.rs`, `credentials.rs`, `secret_cache.rs`) | The web sign-in ported from rs2 (§4); `StoredCredentials` replaced; D085's store holds `KeyPassphrases`; the token saver, proactive refresh and log filter adapted. One new login per profile, or a one-time migration |
 | Fork | P1, P3, P7, P9, P15 and P16 dropped. A new fork of narrrl with at least 7 patches: P2'/P17' (fatal per-block and manifest checks on every read), P4' (custom XAttr keys, both ways), P5' (folder XAttr decode), P6', P11', P14'. Optional: P8' (`Retry-After`, raw code), P12' (no write retries on 5xx), P13' (batch of 50, one at a time), P18', P19' (signature time). Upstreaming is uncertain: P14' and P11' run against a choice narrrl made on purpose (§3.1) |
-| Documents | DESIGN §2.2 (F1–F16 rewritten), §3.2, §6.3, §7.5, §8.3, §9.2, §10.4, §12, Appendix A; `docs/sdk-patches.md` replaced; AGENTS.md citation table (`sdk/`, `rs2/`), build and environment notes; decisions D002 and D004 superseded, D029, D035, D038 and D085 amended |
+| Documents | docs/design/02-background-findings.md §2.2 (F1–F16 rewritten), docs/design/03-architecture.md §3.2, docs/design/06-read-path.md §6.3, docs/design/07-write-path.md §7.5, docs/design/08-namespace-operations.md §8.3, docs/design/09-sync-engine.md §9.2, docs/design/10-multi-device-conflicts.md §10.4, docs/design/12-authentication-session.md §12, docs/design/appendix-a-error-mapping.md; `docs/sdk-patches.md` replaced; AGENTS.md citation table (`sdk/`, `rs2/`), build and environment notes; decisions D002 and D004 superseded, D029, D035, D038 and D085 amended |
 | Build and CI | §5: Go, clang and protoc go; the `CDLA-Permissive-2.0` licence comes in; MSRV 1.96 |
-| Tests | Fake-backend tests and scenarios are unaffected. Again on the real account: the Q1/Q6 probe (`crates/pdmount/src/probe.rs`, both preconditions and drafts), the roots probe (`probe_roots.rs`), and a real-account matrix as in M2.8, since every SDK path changes |
+| Tests | Fake-backend tests and scenarios are unaffected. Again on the real account: the Q1/Q6 probe (`crates/pdmount/src/probes/q1_q6.rs`, both preconditions and drafts), the roots probe (`probes/roots.rs`), and a real-account matrix as in M2.8, since every SDK path changes |
 
 Overall this is a milestone of its own: about as large as M3's sync work on the adapter side, with a fork that is no smaller
 than today's in the areas that matter (conflict safety and integrity).

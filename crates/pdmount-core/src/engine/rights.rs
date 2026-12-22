@@ -1,4 +1,4 @@
-//! Write access a tree can lose (DESIGN.md §14.5; D080, D114): a share's
+//! Write access a tree can lose (docs/design/14-cli-socket-operations.md §14.5; D080, D114): a share's
 //! tree is writable while the user's role allows it, and the role can change
 //! or the share be revoked while changes are queued.
 //!

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G6 (DESIGN.md §15.3): a bare repository in the mount; push from outside
+# G6 (docs/design/15-testing-strategy.md §15.3): a bare repository in the mount; push from outside
 # (quarantine migration = cross-directory renames), clone by path and by
 # file:// URL, push more, fetch. Everything fscks clean.
 source "$(dirname "$0")/lib.sh"

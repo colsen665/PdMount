@@ -4,7 +4,7 @@ use super::*;
 
 /// Blocks a read holds at once: readers copy each block out as it arrives
 /// and drop it, so a read over many small blocks does not pin a pool class
-/// (§6.2). Two, so a read across a block boundary fetches both together.
+/// (docs/design/06-read-path.md §6.2). Two, so a read across a block boundary fetches both together.
 pub const READ_BLOCKS_HELD: usize = 2;
 
 /// The part of block `span` (`data_len` bytes) inside `[offset, offset +
@@ -17,7 +17,7 @@ pub(super) fn span_range(span: &BlockSpan, data_len: usize, offset: u64, len: u6
 }
 
 /// Where a read served without the network found its bytes; the FUSE
-/// layer times it under this (§5.8). Ordered by cost: a read across blocks
+/// layer times it under this (docs/design/05-low-latency.md §5.8). Ordered by cost: a read across blocks
 /// counts as its slowest source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReadFrom {
@@ -26,7 +26,7 @@ pub enum ReadFrom {
     Staging,
 }
 
-/// The bytes of a read (§6.2): a slice of a pool slot (the one block the
+/// The bytes of a read (docs/design/06-read-path.md §6.2): a slice of a pool slot (the one block the
 /// read lies in, or the scratch slot a read across blocks was assembled
 /// in), or a heap buffer (staging, fallbacks).
 #[derive(Debug, Clone)]

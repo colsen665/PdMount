@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X20 (DESIGN.md §14.4, D137, M6.4): the slow-download notification. One
+# X20 (docs/design/14-cli-socket-operations.md §14.4, D137, M6.4): the slow-download notification. One
 # daemon on a fake drive of its own, with My Files and a Photos root, a
 # private session bus with the notification stub, and a slow network
 # profile (80 ms, 500 kB/s: a 4 MiB block takes about 8 s). Checks that a

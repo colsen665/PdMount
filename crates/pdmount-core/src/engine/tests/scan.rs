@@ -1,6 +1,6 @@
 //! The bulk-read guard in the engine (D081, D111).
 
-use super::*;
+use super::support::*;
 
 /// A drive of `count` files of `size` bytes in the root, in blocks of
 /// `block` bytes, listed by an engine whose guard `scan` sets (no spacing of

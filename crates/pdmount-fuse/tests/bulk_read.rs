@@ -1,4 +1,4 @@
-//! The bulk-read guard on a mount (DESIGN.md §6.4, D081, D111): a burst of
+//! The bulk-read guard on a mount (docs/design/06-read-path.md §6.4, D081, D111): a burst of
 //! small files read in one tree of a mount must not slow the interactive
 //! reads of another, over a simulated network (`NetProfile`). Skipped when
 //! FUSE is not usable (no /dev/fuse or fusermount3).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G4 (DESIGN.md §15.3): `git gc --aggressive`, `git repack -a -d` and
+# G4 (docs/design/15-testing-strategy.md §15.3): `git gc --aggressive`, `git repack -a -d` and
 # `git prune` in the mount: a pack over 40 MiB, 0444 modes, packs unlinked
 # while mapped, `objects/xx` directories removed. fsck stays clean and
 # `git count-objects -v` reports no garbage.

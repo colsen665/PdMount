@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X14 (DESIGN.md §14.5, D110): further roots in one daemon, on a fake drive
+# X14 (docs/design/14-cli-socket-operations.md §14.5, D110): further roots in one daemon, on a fake drive
 # of its own. One `test` root with three trees: `work` on the drive's own
 # volume with its write gate open, `shared` on another user's volume shared
 # with the viewer role (gate closed), and `missing`, whose root does not

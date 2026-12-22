@@ -1,4 +1,4 @@
-//! `.pdignore` rules (DESIGN.md §7.7, D018): entries that stay local-only.
+//! `.pdignore` rules (docs/design/07-write-path.md §7.7, D018): entries that stay local-only.
 //!
 //! Gitignore syntax: `#` comments, `!` negation, a trailing `/` for
 //! directories, a `/` at the start or in the middle to anchor at the mount

@@ -7,7 +7,7 @@ pub(super) async fn open_with_key(
     paths: &ProfilePaths,
     choice: &BackendChoice,
     device: &DeviceIdentity,
-    limits: session::TransferLimits,
+    limits: proton::TransferLimits,
 ) -> anyhow::Result<(Opened, [u8; 32])> {
     let opened = open_backend(paths, choice, device, limits, None).await?;
     let key: [u8; 32] = Credentials::new(paths)
@@ -68,7 +68,7 @@ pub(crate) async fn open_backend(
     paths: &ProfilePaths,
     choice: &BackendChoice,
     device: &DeviceIdentity,
-    limits: session::TransferLimits,
+    limits: proton::TransferLimits,
     expect_root: Option<&str>,
 ) -> anyhow::Result<Opened> {
     let dir = match choice {
@@ -86,7 +86,7 @@ pub(crate) async fn open_backend(
     let (account, start_state) = match fake.account().await {
         Ok(account) => {
             refuse_other_root(expect_root, &account.root.0)?;
-            let known = session::KnownRoot {
+            let known = proton::KnownRoot {
                 username: account.username.clone(),
                 volume: "fake".into(),
                 root: account.root.to_string(),
@@ -98,7 +98,7 @@ pub(crate) async fn open_backend(
         }
         Err(BackendError::Offline(reason)) => {
             let error = anyhow::anyhow!("offline: {reason}");
-            let known = session::KnownRoot::load(paths).with_context(|| {
+            let known = proton::KnownRoot::load(paths).with_context(|| {
                 format!(
                     "cannot reach the fake drive, and this profile has not been mounted online yet ({error:#})"
                 )
@@ -136,8 +136,8 @@ pub(crate) async fn open_backend(
 pub(super) fn known_root_for_login(
     paths: &ProfilePaths,
     error: &anyhow::Error,
-) -> anyhow::Result<session::KnownRoot> {
-    session::KnownRoot::mounted_before(paths)
+) -> anyhow::Result<proton::KnownRoot> {
+    proton::KnownRoot::mounted_before(paths)
         .with_context(|| format!("the session has expired; run `pdmount login` ({error:#})"))
 }
 
@@ -158,13 +158,13 @@ pub(super) fn refuse_other_root(expect_root: Option<&str>, found: &str) -> anyho
 pub(super) async fn open_proton(
     paths: &ProfilePaths,
     device: &DeviceIdentity,
-    limits: session::TransferLimits,
+    limits: proton::TransferLimits,
     expect_root: Option<&str>,
 ) -> anyhow::Result<Opened> {
-    let (logged_in, known, mut start_state) = match session::resume_strict(paths).await? {
+    let (logged_in, known, mut start_state) = match proton::resume_strict(paths).await? {
         Resumed::Active(logged_in) => (logged_in, None, Connectivity::Online),
         Resumed::Offline { logged_in, error } => {
-            let Some(known) = session::KnownRoot::load(paths) else {
+            let Some(known) = proton::KnownRoot::load(paths) else {
                 return Err(error.context(
                     "cannot reach Proton, and this profile has not been mounted online yet",
                 ));
@@ -185,10 +185,10 @@ pub(super) async fn open_proton(
     };
     let mut root = known.as_ref().map(|known| known.root.clone());
     let backend = match &known {
-        Some(known) => session::proton_backend_offline(&logged_in, device, known, limits)?,
+        Some(known) => proton::proton_backend_offline(&logged_in, device, known, limits)?,
         None => {
             let online = async {
-                let backend = session::proton_backend(&logged_in, device, limits).await?;
+                let backend = proton::proton_backend(&logged_in, device, limits).await?;
                 let root = backend.account().await?.root;
                 anyhow::Ok((backend, root))
             }
@@ -199,7 +199,7 @@ pub(super) async fn open_proton(
                     // replaces the mount's.
                     refuse_other_root(expect_root, &online_root.0)?;
                     let known =
-                        session::KnownRoot::of(&backend, &logged_in.session.username, &online_root);
+                        proton::KnownRoot::of(&backend, &logged_in.session.username, &online_root);
                     if let Err(error) = known.save(paths) {
                         tracing::warn!(%error, "cannot store the drive's root for offline mounts");
                     }
@@ -207,12 +207,12 @@ pub(super) async fn open_proton(
                     backend
                 }
                 // The session resumed, but its keys cannot be unlocked (D085).
-                Err(error) if session::needs_login(&error) => {
+                Err(error) if proton::needs_login(&error) => {
                     let known = known_root_for_login(paths, &error)?;
                     tracing::warn!(error = %format!("{error:#}"), "a new login is needed; mounting until the sign-in");
                     start_state = Connectivity::NeedsLogin;
                     root = Some(known.root.clone());
-                    session::proton_backend_offline(&logged_in, device, &known, limits)?
+                    proton::proton_backend_offline(&logged_in, device, &known, limits)?
                 }
                 Err(error) => return Err(error),
             }

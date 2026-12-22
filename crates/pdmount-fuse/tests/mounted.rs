@@ -1,4 +1,4 @@
-//! Mounted tests over the fake backend (DESIGN.md §15.1, "Mounted, CI").
+//! Mounted tests over the fake backend (docs/design/15-testing-strategy.md §15.1, "Mounted, CI").
 //!
 //! The tree served is copied from a local directory, including a bare git
 //! repository, so the checks are the read side of R6 and G6: `rsync -a` out
@@ -468,7 +468,7 @@ fn wait_until(what: &str, ready: &dyn Fn() -> bool) {
     }
 }
 
-/// §5.8: requests are timed per operation, deferred replies included, and
+/// docs/design/05-low-latency.md §5.8: requests are timed per operation, deferred replies included, and
 /// a reset clears the histograms.
 #[test]
 fn mount_times_requests() {
@@ -517,7 +517,7 @@ fn mount_times_requests() {
     unmount(&runtime, m);
 }
 
-/// §5.4: an unchanged directory is listed from the kernel's cache, and a
+/// docs/design/05-low-latency.md §5.4: an unchanged directory is listed from the kernel's cache, and a
 /// change made through the mount shows at the next listing.
 #[test]
 fn mount_lists_unchanged_directories_from_the_kernel_cache() {

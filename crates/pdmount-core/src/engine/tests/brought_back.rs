@@ -1,8 +1,8 @@
 //! A clean file removed remotely while a handle is open on it, then written
 //! through that handle (D128): the file comes back with the removed folders
-//! above it, and the content reaches the drive (§10.5).
+//! above it, and the content reaches the drive (docs/design/10-multi-device-conflicts.md §10.5).
 
-use super::*;
+use super::support::*;
 
 const READ_WRITE: OpenMode = OpenMode {
     read: true,

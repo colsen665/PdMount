@@ -1,9 +1,22 @@
-//! Storage backend interface (DESIGN.md §3.2).
+//! Storage backend interface (docs/design/03-architecture.md §3.2).
 //!
 //! The filesystem core talks only to [`Backend`]. Two implementations exist:
 //! [`proton::ProtonBackend`] (the community SDK) and [`fake::FakeBackend`]
 //! (an in-memory model of Proton Drive for tests). SDK types never cross
 //! this boundary.
+//!
+//! # Module map
+//!
+//! - `lib.rs` (here): the [`Backend`] trait, [`RemoteNode`], [`BlockInfo`],
+//!   [`BackendError`].
+//! - `proton`: the SDK adapter: block-map memo, error classification, one
+//!   token refresh and retry on 401 (docs/design/03-architecture.md §3.2, docs/sdk-patches.md).
+//! - `fake`: the in-memory Proton model: clones share a drive, events,
+//!   faults, latency (docs/design/15-testing-strategy.md §15.1.1; its map in `fake/mod.rs`).
+//! - `block_lists`: a revision's block list, read by range (docs/design/06-read-path.md §6.1, D135).
+//! - `shared`: shared-with-me: the listing, the core event stream and
+//!   `ShareTree`, the backend of one share's tree (docs/design/14-cli-socket-operations.md §14.5.2, D107, D112).
+//! - `photos`: the user's Photos volume and its timeline (docs/design/14-cli-socket-operations.md §14.5.4, D113).
 
 pub mod block_lists;
 pub mod fake;
@@ -423,7 +436,7 @@ pub struct AccountInfo {
     pub root: LinkId,
 }
 
-/// Classified backend failure (DESIGN.md §13 and Appendix A).
+/// Classified backend failure (docs/design/13-storage.md §13 and docs/design/appendix-a-error-mapping.md).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BackendError {
     #[error("not found")]

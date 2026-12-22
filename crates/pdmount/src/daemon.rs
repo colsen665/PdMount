@@ -1,28 +1,30 @@
 //! Mount daemon and mount management: `mount`, `unmount`, `reset`
-//! (DESIGN.md §14).
+//! (docs/design/14-cli-socket-operations.md §14).
 //!
 //! `pdmount mount` starts `pdmount mount --foreground` as a detached child in
 //! its own process group, with output appended to the profile's log file,
 //! and returns once the child's control socket answers. The foreground
 //! process runs the engine, the FUSE session and the control socket until
-//! SIGTERM/SIGINT/SIGHUP (after a flush, `flush.rs`), an `unmount` request,
+//! SIGTERM/SIGINT/SIGHUP (after a flush, `service/flush.rs`), an `unmount` request,
 //! or an external unmount.
 //!
 //! # Module map
 //!
 //! - `daemon.rs` (here): the timeouts and limits shared by the submodules,
 //!   [`BackendChoice`] and the mountpoint helpers.
-//! - `launch.rs`: `mount` in the background (log file, pre-start checks,
-//!   stale mounts).
-//! - `run.rs`: [`run_foreground`], the daemon's start-up and main loop.
-//! - `backend.rs`: opening the backend ([`open_backend`], `open_proton`) and
+//! - `launch`: `mount` in the background (log file, pre-start checks,
+//!   stale mounts; docs/design/14-cli-socket-operations.md §14.4.10).
+//! - `run`: [`run_foreground`], the daemon's start-up and main loop.
+//! - `backend`: opening the backend ([`open_backend`], `open_proton`) and
 //!   the start refusals ([`StartRefused`]).
-//! - `handler.rs`: the control request handler (`request_handler`).
-//! - `stop.rs`: stop signals, waiting for a stop and the shutdown sequence.
-//! - `client.rs`: the CLI side of `unmount`, `drain` and `login` against a
+//! - `handler`: the control request handler (`request_handler`, docs/design/14-cli-socket-operations.md §14.3).
+//! - `stop`: stop signals, waiting for a stop and the shutdown sequence
+//!   (docs/design/14-cli-socket-operations.md §14.4.7, §14.4.10).
+//! - `client`: the CLI side of `unmount`, `drain` and `login` against a
 //!   running daemon.
-//! - `process.rs`: [`fusermount`], the pid file and process checks.
-//! - `reset.rs`: `reset`.
+//! - `process`: [`fusermount`], the pid file and process checks
+//!   (docs/design/14-cli-socket-operations.md §14.4.10).
+//! - `reset`: `reset`: removes a profile's state and cache (docs/design/14-cli-socket-operations.md §14.2.2).
 
 mod backend;
 mod client;
@@ -47,13 +49,13 @@ pub use reset::reset;
 pub use run::run_foreground;
 use stop::{StopSignals, hurry_on_signal, shutdown, wait_for_stop};
 
-use crate::auth::Auth;
 use crate::control::{self, Request};
-use crate::credentials::Credentials;
-use crate::keywait::{self, Late};
 use crate::mounts;
-use crate::session::{self, LoggedIn, Resumed};
-use crate::supervise::{self, Supervision};
+use crate::service::supervise::{self, Supervision};
+use crate::session::auth::Auth;
+use crate::session::credentials::Credentials;
+use crate::session::keywait::{self, Late};
+use crate::session::proton::{self, LoggedIn, Resumed};
 use anyhow::{Context, bail};
 use pdmount_backend::fake::{FakeBackend, FakeClient};
 use pdmount_backend::proton::ProtonBackend;
@@ -85,7 +87,7 @@ const LOGIN_ATTEMPT_NETWORK: Duration = Duration::from_secs(60);
 /// How long `login` waits for a waiting daemon's attempt; the client waits
 /// longer (`login_via_daemon`), so a slow attempt is reported as running.
 fn login_attempt_wait() -> Duration {
-    crate::credentials::keyring_timeout() + LOGIN_ATTEMPT_NETWORK
+    crate::session::credentials::keyring_timeout() + LOGIN_ATTEMPT_NETWORK
 }
 /// First mounts list the root and may refresh the session.
 const START_TIMEOUT: Duration = Duration::from_secs(90);
@@ -109,7 +111,7 @@ const FD_TABLE_MAX: u64 = 65_536;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendChoice {
     Proton,
-    /// A persisted fake drive; test builds only (DESIGN.md §15.1).
+    /// A persisted fake drive; test builds only (docs/design/15-testing-strategy.md §15.1).
     Fake(PathBuf),
 }
 

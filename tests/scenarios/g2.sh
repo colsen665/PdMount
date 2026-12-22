@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G2 (DESIGN.md §15.3): `git clone` into the mount, from a local path and
+# G2 (docs/design/15-testing-strategy.md §15.3): `git clone` into the mount, from a local path and
 # from a file:// URL; `git fsck --full --strict` and `git status` are clean.
 source "$(dirname "$0")/lib.sh"
 prepare_mount

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R2 (DESIGN.md §15.3): change content and mtime of k files and re-run
+# R2 (docs/design/15-testing-strategy.md §15.3): change content and mtime of k files and re-run
 # rsync: exactly k files are transferred, one new remote revision each.
 source "$(dirname "$0")/lib.sh"
 prepare_mount

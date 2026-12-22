@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R3 (DESIGN.md §15.3): delete files and directories in the source and run
+# R3 (docs/design/15-testing-strategy.md §15.3): delete files and directories in the source and run
 # `rsync -a --delete`. They are gone in every mode, and no temporary name
 # was ever created remotely.
 source "$(dirname "$0")/lib.sh"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X19 (DESIGN.md §14.2, §14.5, M6.0.10): `cache wipe` reaches the block cache
+# X19 (docs/design/14-cli-socket-operations.md §14.2, §14.5, M6.0.10): `cache wipe` reaches the block cache
 # of every mount. One daemon on a fake drive of its own with three trees:
 # My Files (two files and a pinned one), a Photos root (three photos in two
 # months of two years) and a Shared root (the share `Team`, and the shared

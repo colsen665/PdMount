@@ -1,6 +1,7 @@
-//! Hot-path lookups, attributes and namespace changes (DESIGN.md §8).
+//! Hot-path lookups, attributes and namespace changes (docs/design/08-namespace-operations.md §8).
 
 use super::*;
+use crate::engine::ignore::{holds_local_only_subtree, moved_out_of_local_only};
 
 impl Engine {
     pub fn lookup(&self, parent: Ino, name: &[u8]) -> Result<Lookup> {
@@ -63,7 +64,7 @@ impl Engine {
     /// Returns the handle and whether the kernel may keep the directory
     /// pages it cached: the entries are the ones it was given at the last
     /// open, and no other handle of the directory is open, whose older
-    /// snapshot could fill the cache after a change (§5.4).
+    /// snapshot could fill the cache after a change (docs/design/05-low-latency.md §5.4).
     pub fn opendir(self: &Arc<Self>, ino: Ino) -> Result<(u64, bool)> {
         self.ensure_allowed(ino, MAY_READ)?;
         self.ensure_verified(ino)?;
@@ -230,7 +231,7 @@ impl Engine {
         Ok(())
     }
 
-    /// `rename(2)` and `renameat2` with `RENAME_NOREPLACE` (§8.3, §7.6).
+    /// `rename(2)` and `renameat2` with `RENAME_NOREPLACE` (docs/design/08-namespace-operations.md §8.3, docs/design/07-write-path.md §7.6).
     pub fn rename(
         &self,
         parent: Ino,
@@ -274,8 +275,13 @@ impl Engine {
             source.is_some_and(|ino| tree.get(ino).is_some_and(|node| node.is_dir()))
         };
         let ignored = self.is_ignored(new_parent, new_name, is_dir);
-        let (renamed, adopted_rev, relist) = {
+        let (renamed, adopted_rev, relist, was_inside) = {
             let mut tree = self.tree.write();
+            // What the node holds was inside a local-only folder (D151,
+            // second amendment); under the lock of the rename itself.
+            let was_inside = tree
+                .child(parent, name)?
+                .is_some_and(|ino| holds_local_only_subtree(&tree, ino));
             let renamed = tree.rename(parent, name, new_parent, new_name, mode, now())?;
             let adopted_rev = self.adopt_on_replace(&mut tree, &renamed, ignored);
             // With the tree: the pin task must not see the replaced root
@@ -283,10 +289,21 @@ impl Engine {
             if let Some(replaced) = renamed.replaced {
                 self.move_pin(replaced, renamed.ino);
             }
-            (renamed, adopted_rev, tree.take_relist())
+            (renamed, adopted_rev, tree.take_relist(), was_inside)
         };
         self.list_later(relist);
         let mut reclassified = self.reclassify(renamed.ino);
+        // A file kept by the conflict rule that becomes local-only, or is
+        // moved into a local-only folder at any depth, holds its content
+        // from now on (D151).
+        self.hold_moved_local_content(renamed.ino, was_inside, &reclassified);
+        // Taken out of a local-only folder: the planner dropped the entries
+        // of the nodes below while they were inside; they are queued again.
+        // Also below a folder the rename made stop being local-only, at any
+        // depth below the node (an anchored rule no longer matches its
+        // path, review round 3).
+        let moved_out =
+            moved_out_of_local_only(&self.tree.read(), renamed.ino, was_inside, &reclassified);
         if let Some(rev) = adopted_rev
             && let Some(staged) = self.staged_entry(renamed.ino)
         {
@@ -296,7 +313,7 @@ impl Engine {
         rows.extend(renamed.replaced);
         rows.append(&mut reclassified);
         self.persist(&rows);
-        for &ino in &rows {
+        for &ino in rows.iter().chain(&moved_out) {
             self.journal.touch(ino);
         }
         self.pins_changed();
@@ -313,7 +330,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Atomic save (§7.6): a file that was never uploaded, renamed over a
+    /// Atomic save (docs/design/07-write-path.md §7.6): a file that was never uploaded, renamed over a
     /// remote file, takes over that file's remote node, so its content
     /// becomes a new revision of it. Returns the revision the upload must
     /// build on.
@@ -349,7 +366,7 @@ impl Engine {
         Some(rev)
     }
 
-    /// `setattr` (§8.5): mode, size, mtime and atime; ownership is checked
+    /// `setattr` (docs/design/08-namespace-operations.md §8.5): mode, size, mtime and atime; ownership is checked
     /// by the caller.
     pub fn setattr(&self, ino: Ino, change: &SetAttr) -> Result<Attr> {
         let kind = self.tree.read().get(ino).ok_or(CoreError::NotFound)?.kind;

@@ -1,4 +1,4 @@
-//! Sequential readahead (DESIGN.md §5.3, D135): the per-handle detector and
+//! Sequential readahead (docs/design/05-low-latency.md §5.3, D135): the per-handle detector and
 //! the background fetches, for the engine's trees and the Photos tree.
 //!
 //! Readahead starts only once a handle's reads, each starting where the one
@@ -18,7 +18,7 @@ const FIRST_AHEAD: usize = 2;
 /// Blocks fetched ahead once it crossed two or more.
 const RUN_AHEAD: usize = 4;
 
-/// A handle's reads in order (§5.3).
+/// A handle's reads in order (docs/design/05-low-latency.md §5.3).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Sequential {
     /// Where the last read ended.

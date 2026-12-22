@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X16 (DESIGN.md §14.5, D080, D114): writes into shares where the role
+# X16 (docs/design/14-cli-socket-operations.md §14.5, D080, D114): writes into shares where the role
 # allows, on a fake drive of its own. Shares of other users: `Edit` (alice)
 # and `Other` (bob) as an editor, `View` (alice) as a viewer, `Gone` (carol)
 # as an editor until it is revoked. Device A writes; device B, a second
@@ -19,7 +19,7 @@
 #      the profile's own `.pdignore` keeps local-only is exported to
 #      orphaned/ at the revocation with the queued changes. An uploaded file
 #      moved into a folder the profile's rules keep local-only keeps its
-#      remote place, and its edit stays local (§7.7); the revocation exports
+#      remote place, and its edit stays local (docs/design/07-write-path.md §7.7); the revocation exports
 #      it as `not-uploaded` (M6.0.3 V-1).
 #   3. Marker (D076): A's Shared root has `pending_marker`; A runs out of
 #      grace with changes in `Edit` and leaves a marker there that names no
@@ -93,6 +93,15 @@ incoming_lines() { # <tree name>
     awk -v tree="$1" '/^  [^ ]/ { inside = index($0, "  " tree ": ") == 1 } inside && /^    Incoming: / { print }'
 }
 shows() { [[ -e $SHARED/$1 ]]; }
+# The Shared root is `mounted`: every share is open and has its tree line in
+# status. A share shows in the mount, and its tree line in status (D150), as
+# soon as it is open, while the root is still `mounting`.
+shared_mounted() {
+    status_text | awk -v want="$SHARED (shared): mounted" 'sub(/^Root: +/, "") && $0 == want { found = 1 } END { exit !found }'
+}
+shared_mounted_b() {
+    status_text2 | awk -v want="$SHARED2 (shared): mounted" 'sub(/^Root: +/, "") && $0 == want { found = 1 } END { exit !found }'
+}
 gone() { [[ ! -e $SHARED/$1 ]]; }
 expect_erofs() { # <what> <command...>
     local what=$1 out
@@ -180,6 +189,7 @@ fake_share Other bob@example.test editor "$work/other" >/dev/null
 gone_share=$(fake_share Gone carol@example.test editor "$work/gone")
 mount_a
 wait_for "the shares" 30 shows Gone
+wait_for "the Shared root" 30 shared_mounted
 
 step "the share's /.pdignore with '*' keeps nothing local-only: a new file uploads (D124)"
 expect_eq "the share's rules" "$(cat "$SHARED/Gone/.pdignore")" '*'
@@ -189,7 +199,7 @@ wait_queue_empty
 uploaded=$(fake_changes "$mark" | awk '$2 == "created-file" && $4 == "a.txt"' | wc -l)
 expect_eq "uploads of Gone/a.txt" "$uploaded" 1
 
-step "an uploaded file moved into a local-only folder keeps its remote place; its edit stays local (§7.7)"
+step "an uploaded file moved into a local-only folder keeps its remote place; its edit stays local (docs/design/07-write-path.md §7.7)"
 xattr() { python3 -I -c 'import os, sys; print(os.getxattr(sys.argv[2], sys.argv[1]).decode())' "$@"; } # <name> <path>
 up_link=$(xattr user.pdmount.link_id "$SHARED/Gone/up.txt")
 mark=$(fake_change_mark)
@@ -279,6 +289,7 @@ pd unmount "$MNT" >/dev/null
 config_a 120s
 mount_a
 wait_for "the shares" 30 shows Gone
+wait_for "the Shared root" 30 shared_mounted
 
 step "a revocation with changes queued moves them to orphaned/"
 expect_eq "g.txt" "$(cat "$SHARED/Gone/g.txt")" gone
@@ -331,6 +342,8 @@ wait_for "the gone share's state to go" 10 tree_states 3
 step "B mounts the shares and sees A's changes"
 mount_b
 wait_for "B's shares" 30 test -e "$SHARED2/Edit"
+# `Other` may open after `Edit`.
+wait_for "B's Shared root" 30 shared_mounted_b
 expect_eq "held.txt on B" "$(cat "$SHARED2/Edit/held.txt")" "held content"
 expect_eq "open.txt on B" "$(cat "$SHARED2/Edit/open.txt")" "open content"
 expect_eq "base.txt on B" "$(cat "$SHARED2/Edit/base.txt")" "base more"
@@ -370,8 +383,13 @@ PY
 grep -q 'on their way in Edit from device' "$notify_log_b" || fail "no notification on B: $(cat "$notify_log_b")"
 
 step "A's next mount uploads the rest and trashes the marker; B's Incoming goes"
+log_mark
 mount_a
+wait_for "the Shared root" 30 shared_mounted
 wait_queue_empty
+# B's Incoming: goes at B's next event pass after the trash.
+marker_trashed() { log_since_mark | grep -q "the queue drained; trashed this device's pending marker"; }
+wait_for "A's marker in the trash" 60 marker_trashed
 no_incoming_b() { ! incoming_b; }
 wait_for "B's Incoming: to go" 90 no_incoming_b
 same_on_b() { diff -r "$work/x16" "$SHARED2/Edit/big" >/dev/null 2>&1; }

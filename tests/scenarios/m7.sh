@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M7 (DESIGN.md §15.3, §10.6, D016): the same name made on both devices, and
+# M7 (docs/design/15-testing-strategy.md §15.3, docs/design/10-multi-device-conflicts.md §10.6, D016): the same name made on both devices, and
 # an app's edit. Three parts, in this order.
 #   file:   B has a new c.txt open for writing while A creates and uploads a
 #           c.txt. The server's c.txt stays; B's file becomes a conflict copy

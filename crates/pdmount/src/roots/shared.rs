@@ -1,4 +1,4 @@
-//! The Shared mount (M5.12; DESIGN.md §14.5; D107, D112): one tree per share
+//! The Shared mount (M5.12; docs/design/14-cli-socket-operations.md §14.5; D107, D112): one tree per share
 //! of the shared-with-me listing, under a virtual read-only top level whose
 //! trees come and go while it is mounted.
 //!
@@ -55,7 +55,7 @@ const MAX_OWNER_BYTES: usize = 64;
 /// removal before it is left for a later listing.
 const CLEANUP_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// A share's tree: its volume and root, the key of its state (§13.1).
+/// A share's tree: its volume and root, the key of its state (docs/design/13-storage.md §13.1).
 pub(super) fn share_key(entry: &SharedEntry) -> String {
     format!("{}~{}", entry.volume, entry.root)
 }
@@ -465,7 +465,9 @@ pub(super) struct SharedRoot {
 
 impl SharedRoot {
     /// Starts a Shared root on the mounted `set`: the first listing, then
-    /// the core event stream.
+    /// the core event stream. It is in `opening` before the first listing,
+    /// so `status` shows the shares opened so far (D150).
+    #[allow(clippy::too_many_arguments)]
     pub async fn start(
         roots: &Arc<Roots>,
         session: Session,
@@ -474,6 +476,7 @@ impl SharedRoot {
         read_only: bool,
         pending_marker: bool,
         signatures: SignatureMode,
+        opening: &super::Opening,
     ) -> Arc<Self> {
         let source = session.source.shares();
         let (gone, mut gone_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -530,6 +533,7 @@ impl SharedRoot {
                 None
             }
         };
+        *opening.shared.lock() = Some(Arc::clone(&this));
         this.refresh().await;
         let listener: Arc<dyn ShareListener> = Arc::clone(&this) as _;
         *this.listener.lock() = Some(Arc::clone(&listener));
@@ -665,6 +669,11 @@ impl SharedRoot {
                         "a share is mounted"
                     );
                     inner.open.insert(key.clone(), share);
+                    // Open, it takes writes: `status` lists it at once
+                    // (D150), no longer among the last listing's failures,
+                    // which this one's replace at its end.
+                    inner.failed.retain(|(name, _)| *name != shown.name);
+                    self.publish(&inner);
                 }
                 Err(error) => {
                     let error = format!("{error:#}");
@@ -822,9 +831,9 @@ impl SharedRoot {
         engine.follow_write_refusals(refused);
         let place = match entry.kind {
             NodeKind::Folder => {
-                crate::conflict_notify::Place::folder(&shown.name, &self.mountpoint)
+                crate::notify::conflicts::Place::folder(&shown.name, &self.mountpoint)
             }
-            NodeKind::File => crate::conflict_notify::Place::file(
+            NodeKind::File => crate::notify::conflicts::Place::file(
                 &shown.name,
                 self.mountpoint.join(FILES_FOLDER).join(&shown.name),
             ),
@@ -966,14 +975,14 @@ impl SharedRoot {
 }
 
 /// A desktop notification that a share's changes wait (D114). The share's
-/// name is plain text in the summary, cleaned (`notify::clean_name`); the
+/// name is plain text in the summary, cleaned (`notify::client::clean_name`); the
 /// body may be read as markup.
 fn notify_held(name: &str, held: usize) {
     let noun = if held == 1 { "change" } else { "changes" };
-    crate::notify::desktop(
+    crate::notify::client::desktop(
         &format!(
             "PdMount: {held} {noun} to {} wait",
-            crate::notify::clean_name(name)
+            crate::notify::client::clean_name(name)
         ),
         "The share no longer allows changes; they are kept. See `pdmount status`.",
     );

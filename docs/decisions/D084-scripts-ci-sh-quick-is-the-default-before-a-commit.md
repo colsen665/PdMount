@@ -1,0 +1,13 @@
+# D084 — `scripts/ci.sh --quick` is the default before a commit; named tasks and every push need the full run (amends D056)
+- **Status:** accepted
+- **Decided by:** user
+- **Date:** 2026-10-31
+- **Context:** D056 and AGENTS.md ask for `scripts/ci.sh` before each task's commit. The run takes about 35 minutes, nearly all of it scenarios that low-risk tasks cannot affect. The user asked to make the quick run the default and to name the tasks that need the full one.
+- **Decision:**
+  - Before a commit, `scripts/ci.sh --quick` (fmt, clippy, unit and mounted tests, script self-tests) must pass, plus any scenario the task adds or changes.
+  - **The full `scripts/ci.sh` is needed** when a task changes the journal, engine, tree, staging, store (migrations too), cache, events, the FUSE layer, the backend adapters, the daemon's start or stop, or the scenario harness; and at each milestone's exit task. Which tasks that makes is marked `[full]` in TODO.md's checklists; the task's real diff decides if it turns out otherwise.
+  - **Nothing is pushed to `master` until a full run has passed on the commit being pushed.** Commits tested only with the quick run stay local until then.
+  - A failure in a later full run is pinned down with `git bisect` over the unpushed commits, rerunning only what failed, a few times per step where timing may be involved. The fix is a new commit on top; history is not rewritten.
+- **Alternatives:** Full CI per task (D056; safest, 35 minutes each); quick CI everywhere and a full run only at the milestone's end (a failure in lock-ordered code would be far from its cause).
+- **Consequences:** failures in low-risk tasks show up later, and every commit still builds and passes the unit and mounted tests, so bisect works. `master` only ever gets commits that passed a full run. Noise makes bisect less reliable for timing failures, hence the reruns.
+- **Refs:** D056; AGENTS.md (Git, Commands); TODO.md (task checklists); `scripts/ci.sh`.

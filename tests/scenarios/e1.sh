@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E1 (DESIGN.md §15.3, §9): while the mount is up, another client renames a
+# E1 (docs/design/15-testing-strategy.md §15.3, docs/design/09-sync-engine.md §9): while the mount is up, another client renames a
 # directory, trashes a file and writes a new revision of a file that was
 # read before. The mount shows all three without a remount, through the
 # event stream (polled every 30 s, D033): the old names are gone from the
@@ -47,7 +47,7 @@ if [[ $VERIFY_MODE == live ]]; then
     printf again >"$work/c"
     "$PDMOUNT" fake write --path /pdmount-test/e1/c --from "$work/c" "$FAKE_DIR"
     start=$SECONDS
-    # Three failed polls, 30 s apart (§9.2: back-off 1, 1), then a refresh.
+    # Three failed polls, 30 s apart (docs/design/09-sync-engine.md §9.2: back-off 1, 1), then a refresh.
     until [[ "$(cat "$area/c")" == again ]]; do
         ((SECONDS - start < 150)) || fail "the change did not show after 150 s with node fetches broken"
         sleep 2

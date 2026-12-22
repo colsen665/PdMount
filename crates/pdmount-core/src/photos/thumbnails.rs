@@ -34,6 +34,11 @@
 //! after, one that does not decode, one whose digest differs, or a panic of
 //! the decoder, is refused and noted for the session; nothing is written
 //! for it.
+//!
+//! # Module map
+//!
+//! - `frames`: the frames of a WebP thumbnail, read from their headers before
+//!   the decoder sees the bytes (docs/design/14-cli-socket-operations.md §14.5.6, D115).
 
 use super::model::Month;
 use super::{PhotoView, PhotosTree, ThumbnailHook};

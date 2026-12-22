@@ -1,0 +1,17 @@
+# D089 — On GitHub: a real fork of the SDK and a public MIT repo, with rewritten history; upstream PRs once stable (supersedes D022, D023; history part superseded by D090)
+- **Status:** accepted ("Hosted CI and Actions stay off" superseded by D097)
+- **Decided by:** user
+- **Date:** 2026-11-01
+- **Context:** Before M5 the project goes on GitHub. It pinned the SDK through a local `file://` path, so nobody else could build it.
+- **Decision:**
+  - The SDK fork is a real GitHub fork of `tirbofish/proton-sdk-rs2`, `colsen665/proton-sdk-rs2` (claude's recommendation). PdMount pins it over HTTPS, and every pinned commit has a `pin/<short>` tag.
+  - PdMount is public under the MIT licence, at `colsen665/PdMount`.
+  - The fork's history was rewritten before its first push: author and committer are `colsen665@proton.me`; upstream's commits keep their hashes. PdMount's history: see D090.
+  - Upstream PRs go from the fork once the patches are stable, when the user says so; this answers Q8's route. Hosted CI and Actions stay off.
+- **Alternatives:** A separate new repo for the SDK: it would run the SDK's workflows, hide where the code came from, and give no PR route. Keeping the history: every hash in the docs would have stayed valid, but commits would not link to the account.
+- **Consequences:**
+  - Hashes of fork commits in the docs are the rewritten ones.
+  - The fork is published once its commits pass the publishing scan (D090). The scan changed no commit, so the hashes hold.
+  - The fork's fixes and `docs/sdk-patches.md` P16 on secrets in upstream 0.4.0's debug logs go public with the fork. The maintainer is told privately before anything is pushed, and P16 keeps its plain wording (user's choices). The fork goes up before PdMount, so PdMount builds from its first public commit.
+  - The repository is public from here on: no account names or personal paths (AGENTS.md).
+- **Refs:** docs/sdk-patches.md "Fork repository"; AGENTS.md "Git"; TODO.md Q8; D002, D022, D023.

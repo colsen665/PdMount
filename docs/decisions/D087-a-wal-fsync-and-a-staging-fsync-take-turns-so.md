@@ -1,0 +1,13 @@
+# D087 — A WAL fsync and a staging fsync take turns, so commits do not stall behind them
+- **Status:** accepted
+- **Decided by:** claude
+- **Date:** 2026-11-01
+- **Context:** the M4.16 exit run failed the §5.7 row on `setattr` alone, median p99 3.00 ms against 2. The tail belonged to the first operation that commits after a `fsync` while other clients' `fsync`s run, not to `setattr`: swapping `chmod` and `rename` in the workload moved it to `rename`, and with one client it was gone. Temporary timing in the daemon showed why: 272 of 275 commits of 2 ms or more ran inside a WAL `fdatasync`, against the claim that a fsync never delays commits. In a stand-alone SQLite test on this btrfs, commits stall only when a WAL `fdatasync` overlaps a `fdatasync` of another file; either alone does not. Why btrfs does this was not established.
+- **Decision:** a read-write gate in the store. A WAL fsync holds it exclusively; a staging fsync holds it shared (`Store::outside_wal_sync`), so staging fsyncs may still overlap each other. Checkpoints are outside the gate.
+- **Alternatives:** raising the 2 ms namespace limit (accepts stalls that have a small fix); reordering `ops.py` (moves the miss to `rename`); serializing every fsync (costs more fsync latency for no known gain).
+- **Consequences:**
+  - Measured with the gate off and on in alternating rounds, 9 and 11 quiet rounds of 4 clients, client side: `setattr` p99 2.04 → 1.09 ms, every round under 2 ms; `chmod` right after a `fsync` 4.97 → 2.27 ms.
+  - `fsync` p99 got worse, 32.1 → 37.5 ms against the 40 ms limit, p50 17.0 → 15.9 ms. Rounds above 60 ms: 4 of 11 against 1 of 9, too few to tell from disk noise.
+  - The `TRUNCATE` checkpoint on the writer still stalls replies by about 40 ms (5 times in 3 rounds). Too rare to move a p99 (13 of about 12 000 `setattr`s at 10 ms or more in that run), so it stays.
+  - Measured on this SATA SSD only. Nothing says the gate helps or hurts on another file system or on a spinning disk.
+- **Refs:** docs/design/04-concurrency.md §4.3, docs/design/05-low-latency.md §5.7; `crates/pdmount-core/src/store/mod.rs`, `engine.rs` (`fsync`); D032, D066, D086. Accepted by user 2026-11-01.

@@ -1,4 +1,4 @@
-//! The session's own limits on API work (DESIGN.md §5.3, §6.4; D027, D033,
+//! The session's own limits on API work (docs/design/05-low-latency.md §5.3, docs/design/06-read-path.md §6.4; D027, D033,
 //! D058), one set per daemon and shared by every tree's engine and the
 //! Photos tree (D110, D113).
 //!

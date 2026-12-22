@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R4 (DESIGN.md §15.3): `rsync --inplace --no-whole-file` changes the
+# R4 (docs/design/15-testing-strategy.md §15.3): `rsync --inplace --no-whole-file` changes the
 # middle of a file over 40 MiB; the result has the right sha256 in every
 # mode (partial overwrites materialize only the blocks they touch).
 source "$(dirname "$0")/lib.sh"

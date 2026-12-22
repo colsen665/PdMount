@@ -1,4 +1,4 @@
-//! Pins (DESIGN.md §5.3, D060): files kept offline.
+//! Pins (docs/design/05-low-latency.md §5.3, D060): files kept offline.
 //!
 //! A row in `pins` holds a file, or a whole folder, by inode. One task
 //! reconciles: it walks the pinned subtrees, tells the cache which
@@ -7,7 +7,7 @@
 //! woken, so a change of any kind (an event, a rename, an upload, a removal)
 //! has the same effect, and the old revision of a file is let go as soon as
 //! the node names a new one. Staged files fetch nothing: their content is
-//! local, or in a base the cache protects (§6.2).
+//! local, or in a base the cache protects (docs/design/06-read-path.md §6.2).
 
 use super::Engine;
 use crate::cache::{BlockKey, Priority};
@@ -203,7 +203,7 @@ impl Engine {
     }
 
     /// Keeps a pin on a name when a new file replaces the pinned one
-    /// (an atomic save, §7.6).
+    /// (an atomic save, docs/design/07-write-path.md §7.6).
     pub(super) fn move_pin(&self, from: Ino, to: Ino) {
         let moved = {
             let mut roots = self.pins.roots.lock();

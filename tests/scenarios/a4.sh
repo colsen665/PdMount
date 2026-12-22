@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A4 (DESIGN.md §15.3): `access list`, `access list <dir>` and
+# A4 (docs/design/15-testing-strategy.md §15.3): `access list`, `access list <dir>` and
 # `access effective <file>` show the rules and the deciding rule.
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/access-lib.sh"

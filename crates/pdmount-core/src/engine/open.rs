@@ -17,7 +17,7 @@ pub fn pending_changes(state_db: &std::path::Path, staging_dir: &std::path::Path
     Ok(pending)
 }
 
-/// First mount: persist the event cursor before listing anything (§9.1),
+/// First mount: persist the event cursor before listing anything (docs/design/09-sync-engine.md §9.1),
 /// then the root.
 pub(super) async fn initialize(
     store: &Store,
@@ -45,8 +45,10 @@ pub(super) async fn initialize(
     Ok(())
 }
 
-/// Loads the stored tree, the inode reservation and the staged inodes.
-pub(super) fn load(store: &Store, staging: &StagingDir) -> Result<(Tree, Ino, StagedMap)> {
+/// Loads the stored tree, the inode reservation and the staged inodes, and
+/// whether it queued rows that must be committed before anything is served
+/// (a kept file's staging kept, D151 review round 4).
+pub(super) fn load(store: &Store, staging: &StagingDir) -> Result<(Tree, Ino, StagedMap, bool)> {
     let (rows, reserved) = store.read(|conn| {
         let reserved: Ino = meta_get(conn, "ino_reserved")?
             .and_then(|value| value.parse().ok())
@@ -75,22 +77,48 @@ pub(super) fn load(store: &Store, staging: &StagingDir) -> Result<(Tree, Ino, St
     // Staging files are the content of changed files. Staging without a
     // node is left over from a node that is gone, and staging of a node
     // stored as clean remote content from an upload whose staging removal
-    // had not run yet (§7.1): the remote revision may be newer by now.
+    // had not run yet (docs/design/07-write-path.md §7.1): the remote revision may be newer by now.
+    // So is the staging of a file whose row still names the drive revision
+    // it reads with no remote node (D151), unless its sidecar records that
+    // it holds all of that revision, on disk, at the row's generation
+    // (`Complete`, review round 3): its data may never have reached the
+    // disk; the file reads the revision and is staged again. One kept is
+    // the file's content from now on, as any staging, at its own size: the
+    // record is made only for all of the revision, and what came after it
+    // is the user's own later change, answered or not (review round 4).
+    // Its row is stored as staged before anything is served (`restaged`):
+    // a write to it then is not its first change and stores no row.
     let mut staged = HashMap::new();
+    let mut restaged = Vec::new();
     for ino in staging.staged_inos()? {
+        let mut drive = None;
         let keep = tree.get(ino).is_some_and(|node| {
+            drive = super::staging::drive_content(node);
             node.attached
                 && node.kind == NodeKind::File
                 // Rows do not store `Content::Staged`; the generations tell.
-                && !(matches!(node.content, Content::Remote { .. })
-                    && node.gens.content == node.gens.uploaded_content)
+                && (drive.is_some()
+                    || !(matches!(node.content, Content::Remote { .. })
+                        && (node.gens.content == node.gens.uploaded_content
+                            || node.remote.is_none())))
         });
         if !keep {
             staging.remove(ino);
             continue;
         }
         match staging.reopen(ino) {
+            Ok(file)
+                if drive
+                    .as_ref()
+                    .is_some_and(|complete| file.complete() != Some(complete)) =>
+            {
+                drop(file);
+                staging.remove(ino);
+            }
             Ok(file) => {
+                if drive.is_some() {
+                    restaged.push(ino);
+                }
                 if let Some(node) = tree.get_mut(ino) {
                     node.content = Content::Staged;
                     node.size = file.size();
@@ -105,6 +133,13 @@ pub(super) fn load(store: &Store, staging: &StagingDir) -> Result<(Tree, Ino, St
                 staging.remove(ino);
             }
         }
+    }
+    if !restaged.is_empty() {
+        let rows: Vec<(Ino, Option<NodeRow>)> = restaged
+            .iter()
+            .map(|&ino| (ino, tree.persisted(ino).then(|| tree.row(ino)).flatten()))
+            .collect();
+        store.write(move |conn| write_rows(conn, &rows));
     }
     // A new file whose staging is gone (it was empty) starts empty again.
     let missing: Vec<Ino> = tree
@@ -122,7 +157,7 @@ pub(super) fn load(store: &Store, staging: &StagingDir) -> Result<(Tree, Ino, St
         }
         staged.insert(ino, Arc::new(StagingLock::new(Rank::Staging, file)));
     }
-    Ok((tree, reserved, staged))
+    Ok((tree, reserved, staged, !restaged.is_empty()))
 }
 
 impl Engine {
@@ -154,7 +189,10 @@ impl Engine {
             None => initialize(&store, backend.as_ref(), &metrics).await?,
         }
         let staging = StagingDir::open(&options.staging_dir)?;
-        let (mut tree, reserved, staged) = load(&store, &staging)?;
+        let (mut tree, reserved, staged, restaged) = load(&store, &staging)?;
+        if restaged {
+            store.flush().await?;
+        }
         tree.set_namer(Namer {
             device: options.device.name.clone(),
             clock: Arc::clone(&options.clock),
@@ -254,6 +292,7 @@ impl Engine {
             remote_clock: AtomicU64::new(0),
             pending_bytes: parking_lot::Mutex::default(),
             prefetched_dirs: parking_lot::Mutex::default(),
+            created_folders: (!options.remote_ignore).then(parking_lot::Mutex::default),
             ignore: lock_order::RwLock::new(
                 Rank::Leaf,
                 Arc::new(IgnoreMatcher::new([local_ignore.as_str()])),
@@ -261,6 +300,7 @@ impl Engine {
             local_ignore,
             remote_ignore: options.remote_ignore,
             ignore_changed: tokio::sync::Notify::new(),
+            local_content: ignore::LocalContent::default(),
             access: lock_order::RwLock::new(Rank::Access, access),
             conflicts: lock_order::Mutex::new(Rank::Leaf, conflicts),
             signatures,

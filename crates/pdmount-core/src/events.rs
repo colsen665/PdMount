@@ -1,4 +1,4 @@
-//! Event-based sync (DESIGN.md §9; D033, D034).
+//! Event-based sync (docs/design/09-sync-engine.md §9; D033, D034).
 //!
 //! One task follows the volume event stream from the stored cursor: a poll
 //! every `sync.poll_interval`, again at once while the server says `more`,
@@ -18,7 +18,7 @@
 //! tree.
 //!
 //! A `refresh` page, or a profile without a cursor, starts a refresh
-//! (§9.4): a cursor is taken, events are followed from it at once, and a
+//! (docs/design/09-sync-engine.md §9.4): a cursor is taken, events are followed from it at once, and a
 //! background task lists every listed directory again (D027), paced. Only
 //! when that is done is a cursor stored again; a crash before that finds
 //! the old cursor, and the next mount refreshes again. A refresh asked for
@@ -163,7 +163,7 @@ impl Engine {
         self.refresh.lock().owed
     }
 
-    /// A cursor at the end of the stream, for a refresh (§9.4).
+    /// A cursor at the end of the stream, for a refresh (docs/design/09-sync-engine.md §9.4).
     pub(crate) async fn fresh_cursor(&self) -> Result<EventId> {
         let _turn = self.gate.background_patient(EVENT_PATIENCE).await;
         check_not_hot(&self.metrics, "latest_event_id");

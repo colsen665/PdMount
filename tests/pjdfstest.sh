@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The pjdfstest subset (DESIGN.md §15.1) over the fake backend; never the
+# The pjdfstest subset (docs/design/15-testing-strategy.md §15.1) over the fake backend; never the
 # real account (D030).
 #
 # Usage: tests/pjdfstest.sh [<dir>/<nn>.t | <dir> ...]   (default: the subset's directories)
@@ -8,15 +8,16 @@
 #              Its directory must allow exec, so not /dev/shm.
 #
 # The tests run from a copy whose file-type loops cover regular files and
-# directories only, since the mount has no other types (§8.7). The failures of
+# directories only, since the mount has no other types (docs/design/08-namespace-operations.md §8.7). The failures of
 # every test file must be exactly the ones tests/pjdfstest.list expects:
 # a new failure fails the run, and so does an expected one that passes now
 # (update the list then).
 BACKEND=fake
 source "$(dirname "$0")/scenarios/lib.sh"
 
-# Local tool locations (AGENTS.md, "Local paths").
-[[ -f "$repo/.pdmount-local.env" ]] && source "$repo/.pdmount-local.env"
+# Local tool locations (AGENTS.md, "Local paths"), from any worktree.
+# shellcheck source=scripts/local-env.sh
+source "$repo/scripts/local-env.sh"
 
 PJDFSTEST=${PJDFSTEST:?set PJDFSTEST to a pjdfstest checkout; see the header of this script}
 list=$repo/tests/pjdfstest.list

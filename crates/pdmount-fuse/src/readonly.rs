@@ -206,7 +206,7 @@ impl RoFs {
                 &file_attr(&attr, uid, gid),
                 Generation(0),
             ),
-            // A zero node id with a TTL is a cached negative entry (§5.4).
+            // A zero node id with a TTL is a cached negative entry (docs/design/05-low-latency.md §5.4).
             Ok(Lookup::Negative) => {
                 let negative = Attr {
                     ino: 0,

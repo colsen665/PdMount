@@ -11,7 +11,7 @@ proton-sdk-rs2   = { git = "https://github.com/colsen665/proton-sdk-rs2", rev = 
 
 **State (M6.0.4, D099):** the patches are rebased onto upstream 0.5.1, with P19 added on top (M6.0.1, pin `70f10ff`),
 and P16 and P13 amended for M6.0.3 V-2 and V-3 (M6.0.4.2, M6.0.4.3), then the parity patches P20–P28 and the amended
-P2, P3, P4 and P19 (M6.0.4.5–M6.0.4.16), then P29 and P19 amended again (M6.0.7), then P30 (M6.0.11), then P16 amended again (M7.0.2), then P27 amended (M7.0.4a), then P2 and P27 amended again (M7.0.5, M7.0.6a; merged locally into `pdmount-0.5` at `41fd9a0`, not pushed, not pinned), then P2 and P27 amended a third time (M7.0.7a; `95635fb` and `b255955`, merged only into the local trial branch `trial/m707a` at `488b96d`, `pdmount-0.5` not moved, not pushed, not pinned). PdMount pins
+P2, P3, P4 and P19 (M6.0.4.5–M6.0.4.16), then P29 and P19 amended again (M6.0.7), then P30 (M6.0.11), then P16 amended again (M7.0.2), then P27 amended (M7.0.4a), then P2 and P27 amended again (M7.0.5, M7.0.6a; merged locally into `pdmount-0.5` at `41fd9a0`, not pushed, not pinned), then P2 and P27 amended a third time (M7.0.7a; `95635fb` and `b255955`, merged into the local `pdmount-0.5`, now at `488b96d`, not pushed, not pinned). PdMount pins
 `pdmount-0.5` at `5cc72a7` (tag `pin/5cc72a7`). The `0.5/*`
 branches, `pdmount-0.5`, `base/0.5.1` and the pin tags are on GitHub.
 
@@ -62,7 +62,7 @@ Rules:
 - One patch is one self-contained, upstream-ready branch, rebased on the newest upstream release, each with its own tests.
   Submitting upstream waits until the user says the patches are stable (D089).
 - The fork carries only unmerged patches. When upstream merges a patch, the next fork rebase drops it.
-- PdMount code depends on the `Backend` trait (DESIGN.md §3), never on fork-only API outside `pdmount-backend/src/proton/`.
+- PdMount code depends on the `Backend` trait (docs/design/03-architecture.md §3), never on fork-only API outside `pdmount-backend/src/proton/`.
   If a patch is rejected upstream, an adapter there replaces it.
 
 Path prefixes: `sdk/` = `proton-drive-sdk-0.5.1/src/`, `rs2/` = `proton-sdk-rs2-0.5.1/src/` (upstream's published crates,
@@ -119,12 +119,12 @@ patch's **0.5.1** line says what the rebase found and changed.
   - *Behaviour change:* one extra block request on a hash mismatch; a block gone after the refresh is a
     `DataIntegrityException` instead of an `HttpTransferError` 404.
   - *PdMount:* maps `DataIntegrityException` to `Integrity` (EIO, the block not cached, logged at ERROR) as before; the
-    404 was `Other` (EIO). No code change; DESIGN §6.1 now says what the refresh does (the block's target, not the map's
-    URLs), §6.3 the retry.
+    404 was `Other` (EIO). No code change; docs/design/06-read-path.md §6.1 now says what the refresh does (the block's target, not the map's
+    URLs), docs/design/06-read-path.md §6.3 the retry.
   - *Tests:* a mismatch that repeats fails after two fetches, one that does not succeeds on the second; a block the
     refresh does not list, or whose fresh target is missing, is a `DataIntegrityException` after one refresh (all failed
     before). PdMount: `a_block_missing_after_its_refresh_is_an_integrity_error`.
-  - *Real account (checked 2026-11-19, `crates/pdmount/src/probe_parity.rs`):* a block's storage token is a JWT that
+  - *Real account (checked 2026-11-19, `crates/pdmount/src/probes/parity.rs`):* a block's storage token is a JWT that
     expires 1800 s after it is issued, and the bare URL carries no expiry of its own; the target answered 200 at once.
     Whether an expired target answers 404 is still **not proven**: a probe would have to hold a block map for more than
     30 minutes (its `PROBE_P2_WAIT`). A gone blob of an active revision cannot be provoked from a client, so that case
@@ -235,13 +235,13 @@ patch's **0.5.1** line says what the rebase found and changed.
   - *Behaviour change:* `Revision::claimed_size` is `None` for a revision without a readable claimed size, where it was
     the encrypted size.
   - *PdMount:* takes the size from the block sizes when there are any (as before); without either, the adapter shows the
-    storage size, an upper bound, logged once per node at WARN (DESIGN §6.1). The block map reads its block sizes
+    storage size, an upper bound, logged once per node at WARN (docs/design/06-read-path.md §6.1). The block map reads its block sizes
     through P3's own decode, amended the same way (P3).
   - *Tests:* an XAttr with an invalid time keeps its size, block sizes, digest and metadata, one with an invalid size,
     block size and digest keeps its valid time; five time forms parse; block sizes of a revision created one second
     before 2025 are sorted, at 2025-01-01 not; without an XAttr, or with an unreadable one, the claimed size is `None`
     (all failed before). PdMount: `a_file_without_a_claimed_size_shows_its_encrypted_size`.
-  - *Real account (checked 2026-11-19, `crates/pdmount/src/probe_parity.rs`):* every file of My Files (2 801), of the
+  - *Real account (checked 2026-11-19, `crates/pdmount/src/probes/parity.rs`):* every file of My Files (2 801), of the
     two folder shares below their roots (117) and of the Photos timeline (3), decoded without the entity cache: no XAttr
     with an invalid or unreadable field (no WARN line), every file has a claimed size, and no active revision was
     created before 2025, so the sorting of pre-2025 block sizes has nothing to act on there; it stays proven by the unit
@@ -251,7 +251,7 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Where:** `sdk/node/folder.rs:121` (`_last_modification_time` ignored), `:111` (`extended_attributes: None`);
   DTO at `sdk/api/folder.rs:41`, `:65`.
 - **Fix:** encrypt `{Common:{ModificationTime}}` as the folder XAttr on create, and decode the folder XAttr on read.
-- **Note:** no folder XAttr update API is known. Directory mtimes that change after creation stay local-only (DESIGN.md §8).
+- **Note:** no folder XAttr update API is known. Directory mtimes that change after creation stay local-only (docs/design/08-namespace-operations.md §8).
 - **0.5.1:** still needed. Upstream split `FolderOperations::create` into `prepare_creation` (`sdk/node/folder.rs:33`, also
   used by the Easy Switch import, which passes no time); `prepare_creation` now takes the claimed time and builds the
   XAttr. The XAttr is encrypted at the server time, like upstream's other crypto (behaviour change 2 below).
@@ -319,7 +319,7 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Where:** `sdk/client.rs` (`get_node_uncached`, `enumerate_nodes`), `sdk/node/mod.rs` (`DtoToMetadataConverter`,
   `NodeBatchLoader`), `sdk/node/operations.rs` (`enumerate_nodes`).
 - **Problem:** the only way to read a node past the entity cache, which revision commits and other devices' changes leave
-  stale (DESIGN.md F14), is `get_node_uncached`: one `get_details` request per node. An event-following client refetches
+  stale (docs/design/02-background-findings.md F14), is `get_node_uncached`: one `get_details` request per node. An event-following client refetches
   every node an event names, so it sends one request per node where the official SDKs send one per batch (C#: 50 links,
   `cs/client/cs/src/Proton.Drive.Sdk/Nodes/NodeProvider.cs:18`; JS: up to 100, `cs/client/js/src/internal/nodes/apiService.ts:32`).
   `enumerate_nodes` answers from the cache and runs 8 single-node requests at once; `NodeBatchLoader` needs the parent
@@ -551,14 +551,14 @@ patch's **0.5.1** line says what the rebase found and changed.
     builds the API and Photos clients with its retry middleware, so the amendment conflicted with it in `client.rs`
     and `photo.rs` when merged into `pdmount-0.5`. Resolved in the branch, as P21 carries P20: the retry middleware
     stays outermost, the API clients take `ServerTimeMiddleware::for_api`, the storage client is not wrapped.
-  - *PdMount:* `doctor`'s clock line shows the offset (D133, DESIGN §14.2).
+  - *PdMount:* `doctor`'s clock line shows the offset (D133, docs/design/14-cli-socket-operations.md §14.2).
 
 ### P20 — Verify each encrypted block before upload
 - **Where:** `sdk/block/verify.rs:10-47` (`BlockVerifier::verify_block`), `sdk/block/upload.rs:78`, `:201` (its callers
   `encrypt_block` and `upload_content`). Parity finding W1 (High), M6.0.4.5.
 - **Problem:** `verify_block` ignored its session key and the plaintext prefix and only XORed the verification code with
   the packet prefix. A block that does not decrypt (a bit flipped by faulty memory or CPU, a wrong content key) was
-  uploaded and committed; after the commit PdMount seeds the block cache from the plaintext snapshot (DESIGN §7.4 step 8),
+  uploaded and committed; after the commit PdMount seeds the block cache from the plaintext snapshot (docs/design/07-write-path.md §7.4 step 8),
   so only another device's read found it. Both official SDKs check every block before upload and encrypt it once more on
   a failure: C# decrypts a prefix with the session key from the verification endpoint and compares it with the plaintext
   prefix (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/RevisionCryptography.cs:241-267`,
@@ -574,7 +574,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   `upload_content` share `encrypt_content` and `encrypt_and_verify`, which encrypts again (signature included) up to
   `MAX_BLOCK_ENCRYPTION_RETRIES` = 1 time, as both official SDKs, and then returns the error with the block number.
 - **PdMount:** `classify` maps `IntegrityException` to `Integrity`, so the upload is retried with the journal's backoff and
-  parked after five attempts, as a size mismatch at the commit (DESIGN Appendix A).
+  parked after five attempts, as a size mismatch at the commit (docs/design/appendix-a-error-mapping.md).
 - **Test:** a block that decrypts to its plaintext gets the token; a flipped bit in the middle or the tail, another
   session key and other plaintext fail with `IntegrityException` (the last three failed before the fix); an empty block
   and a SEIPDv2 key verify; a block that fails once is encrypted again and passes, one that keeps failing is an
@@ -628,7 +628,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   implementation of the trait must add.
 - **Branch:** `0.5/feat/small-file-upload`, based on P23's branch with P20's merged into it: it extends P23's draft
   provider and uses P20's block encryption and verification.
-- **Real account (checked 2026-11-19, `crates/pdmount/src/probe_parity.rs`, the flag on in the probe's client only):**
+- **Real account (checked 2026-11-19, `crates/pdmount/src/probes/parity.rs`, the flag on in the probe's client only):**
   both endpoints accept the request for the test account: a new file, a revision and an empty file went up in one
   request each (route `small` in the upload telemetry), read back through the SDK with the right content and claimed
   size, and their name, node and content signatures verify. A name conflict on `files/small` answers 2500 (HTTP 422), as
@@ -656,10 +656,10 @@ patch's **0.5.1** line says what the rebase found and changed.
   `GET`; 2511 in a 200 answer too; 2511 then a draft, or then a failed read, fails with 2511; success, 2500 and a 200 with
   code 2000 send no `GET`. Before the fix all four tests failed.
 - **PdMount:** no code change. The upload's revision id is the draft's in either case, and the journal records it in
-  `own_revisions` (DESIGN §7.4 step 7), so the event of that commit is an echo (§7.5) instead of a revision the next
+  `own_revisions` (docs/design/07-write-path.md §7.4 step 7), so the event of that commit is an echo (docs/design/07-write-path.md §7.5) instead of a revision the next
   plan has to read and adopt, with a `remote_newer` notice meanwhile. A 2511 whose revision is still a draft or gone stays
-  `Transient` (DESIGN Appendix A).
-- **Real account (checked 2026-11-19, `crates/pdmount/src/probe_parity.rs`):** the commit of an active revision sent
+  `Transient` (docs/design/appendix-a-error-mapping.md).
+- **Real account (checked 2026-11-19, `crates/pdmount/src/probes/parity.rs`):** the commit of an active revision sent
   again (the same request with the manifest signature by the primary key, without the XAttr) answers HTTP 422 with code
   2511 ("Revision to commit must be a draft"); the revision read without block URLs is then `Active`, so `seal_revision`
   reports success. The probe sends the two requests `seal_revision` sends and applies its rule, since the function is
@@ -670,7 +670,7 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Where:** `sdk/node/draft.rs:131` (`intended_upload_size: None` on a new file's draft), `:194-197` (a revision draft
   without the field), `sdk/api/revision.rs` (`RevisionCreationRequest`), `sdk/node/file/upload.rs` (the uploader asks for
   the draft). Parity finding W6 (Low), M6.0.4.6.
-- **Problem:** the size is known before the upload (DESIGN §7.4 step 3) but never reached the server, which can refuse an
+- **Problem:** the size is known before the upload (docs/design/07-write-path.md §7.4 step 3) but never reached the server, which can refuse an
   upload over quota at the draft only when it is told the size. Both official SDKs send `IntendedUploadSize`: C#
   the exact size on both drafts (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/NewFileDraftProvider.cs:62`,
   `NewRevisionDraftProvider.cs:38`); JS rounds a new file's size down to 100 000 bytes and sends none below that ("The
@@ -681,7 +681,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   that); a revision's draft sends the size, as both SDKs, and none for an empty revision (JS). The stricter of the two
   official behaviours for files, and the one both share for revisions, so each request is one an official client sends.
 - **PdMount:** no code change; it already passes the size to `get_file_uploader` and `get_file_revision_uploader`. A
-  quota refusal at the draft maps to `QuotaExceeded`, as at the commit (DESIGN Appendix A).
+  quota refusal at the draft maps to `QuotaExceeded`, as at the commit (docs/design/appendix-a-error-mapping.md).
 - **Test:** the rounding of both sizes; the serialized revision request with and without the size; an uploader asks its
   draft provider for the upload's size (none compiled before the fix: the parameter and the field did not exist). The
   test telemetry now records a non-JSON payload (`uploadError`) as text.
@@ -689,7 +689,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   `RevisionDraftProvider` must add the parameter.
 - **Branch:** `0.5/feat/intended-upload-size` from `pdmount-0.5` at `55adc5f`: it changes the draft code of P11 and the
   uploader of P6.
-- **Real account (checked 2026-11-19, `crates/pdmount/src/probe_parity.rs`):** a new file's draft and a revision's draft
+- **Real account (checked 2026-11-19, `crates/pdmount/src/probes/parity.rs`):** a new file's draft and a revision's draft
   announcing 0.25 GiB more than the remaining quota are refused at the draft, before any content is read: HTTP 422, code
   200002 ("Storage quota exceeded"), which PdMount maps to `QuotaExceeded`. No draft was left behind.
 
@@ -715,9 +715,9 @@ patch's **0.5.1** line says what the rebase found and changed.
   naming the member where JS does; an old cached membership deserializes. The tests need the new fields, so they did not
   compile before the fix.
 - **PdMount:** nothing new is used. `accepted_by` names the user's own address, not who shared the node, so it cannot
-  improve the owner suffix of share names (DESIGN §14.5, D107, D112), which stays the share's creator. The fork's WARN line
+  improve the owner suffix of share names (docs/design/14-cli-socket-operations.md §14.5, D107, D112), which stays the share's creator. The fork's WARN line
   reaches PdMount's log at the default level. The adapter builds against the field unchanged; no new fork API is called.
-- **Real account (checked 2026-11-19, `crates/pdmount/src/probe_parity.rs`):** all three nodes shared with the test
+- **Real account (checked 2026-11-19, `crates/pdmount/src/probes/parity.rs`):** all three nodes shared with the test
   account (two folders, the editor test share among them, and a file) carry both fields: their acceptances verify (the
   armored signature parses and checks against the accepting address), as do their inviters; no WARN line.
 
@@ -767,7 +767,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   degraded instead of failing; callers that skipped degraded entries now see fewer errors and more degraded entries.
   `enumerate_nodes` (single-node reads, 8 at once) still fails on such a node.
 - **PdMount:** `Backend::list_children_checked` names degraded children apart; a known one keeps its entry, and a
-  folder deleted locally whose remote copy holds one is kept (D132, DESIGN §9.2).
+  folder deleted locally whose remote copy holds one is kept (D132, docs/design/09-sync-engine.md §9.2).
 - **Test:** a listing of four children, one whose passphrase is encrypted to another key and one whose hash key does not
   decrypt, returns two nodes and two degraded ones, the second with its name; a fresh batch with a link that does not
   decrypt by itself under a readable parent returns it degraded and uncached, the others decoded and cached (both
@@ -816,12 +816,12 @@ patch's **0.5.1** line says what the rebase found and changed.
   be bound to the key material its caller expects (see the third amendment).
 - **PdMount:** reports the failed parts with the node (`RemoteNode::unverified`, with the claimed signers and a digest)
   and logs it at WARN once per node and process; since M6.0.6 a tree in `refuse` mode (My Files and Photos by default)
-  refuses it until `pdmount signatures accept`, and every tree lists it (D132 amended, D134, DESIGN §6.3).
+  refuses it until `pdmount signatures accept`, and every tree lists it (D132 amended, D134, docs/design/06-read-path.md §6.3).
 - **Test:** a folder whose name is signed by a stranger decodes with its name author unverified and its author
   verified; a folder whose named author has no keys has both unverified; the content key verifies with its node key's
   signature, not with a stranger's or none; a hash key signed by its node key verifies, a stranger's does not (all four
   failed before). PdMount: `an_unverified_node_is_logged_once_and_shown`. The amendments' tests are listed below.
-- **Real account (checked 2026-11-19, `crates/pdmount/src/probe_parity.rs`):** none. Of 3 720 nodes decoded without the
+- **Real account (checked 2026-11-19, `crates/pdmount/src/probes/parity.rs`):** none. Of 3 720 nodes decoded without the
   entity cache (My Files 780 folders and 2 801 files, the two folder shares 19 and 117 below their roots, Photos 3), no
   name author, node author or content author is unverified and none is degraded; this covers content key signatures and
   folders' hash keys written by the official clients (no integrity telemetry either). The account has no anonymous node,
@@ -858,7 +858,7 @@ patch's **0.5.1** line says what the rebase found and changed.
     degraded, naming the revision's signer; a folder whose extended attributes fail to verify has `author` degraded. No
     public type or field changes.
   - *PdMount:* M7.0.4b (D144) reads `content_author` as the `content` part.
-  - *Real account (checked 2026-12-06, `crates/pdmount/src/probe_parity.rs`, `PROBE_ONLY=P27`, against `5cc72a7`):*
+  - *Real account (checked 2026-12-06, `crates/pdmount/src/probes/parity.rs`, `PROBE_ONLY=P27`, against `5cc72a7`):*
     none. Of 170 nodes decoded without the entity cache (My Files 24 files and 7 folders, the two folder shares 117 and
     19 below their roots, Photos 3; the account no longer holds `pdmount-m1/`, so far fewer than in M6.0.4), no name
     author, node author or content author is unverified and none is degraded: the extended attributes the official
@@ -992,7 +992,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   with the primary key (`upload_signing_key`); while the primary is a v6 key they keep upstream's guard and take the
   address's first v4 key, since Drive's commit endpoint still verifies v4 signatures (TODO.md Q5).
 - **PdMount:** no code change; it uses none of these calls directly. An address whose primary key does not unlock now
-  fails the changes that sign (`Other`, parked after five attempts; DESIGN Appendix A) instead of signing them with
+  fails the changes that sign (`Other`, parked after five attempts; docs/design/appendix-a-error-mapping.md) instead of signing them with
   another key.
 - **Test:** the primary is found among the unlocked keys when an earlier key does not unlock; a primary that does not
   unlock is no primary; the flag bits (the three failed with the old rules, checked by running them against the old logic
@@ -1003,7 +1003,7 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Branch:** `0.5/fix/primary-signing-key` from `base/0.5.1`; it merges into `pdmount-0.5` after P11 and P21 without a
   conflict.
 - **Real account (checked 2026-11-19):** the account has one address with one active key, v4 and primary, so uploads
-  sign with the primary key and the v6 guard does not apply. Through the SDK (`crates/pdmount/src/probe_parity.rs`): a
+  sign with the primary key and the v6 guard does not apply. Through the SDK (`crates/pdmount/src/probes/parity.rs`): a
   folder, an upload, a file rename, a move with a new name, a folder rename and a new revision pass, and read back with
   their name, node and content signatures verified. Through the mount: R1 (`VERIFY_MODE=live`, `R_FILES=30 R_BIG_MIB=1`)
   passes, its 31 uploads and 4 folders reach the server, and a folder rename, a file rename and a move into a new folder
@@ -1018,7 +1018,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   `sdk/pgp.rs:50`, `:61`), but every verification used rPGP's default date, the device clock (`proton-rpgp` 0.3.1
   `src/verify.rs:55`), and rPGP refuses a signature created after that date with no tolerance (`src/signature.rs:77-85`).
   On a device whose clock is slow by N seconds, whatever was signed in the last N seconds, by this client or another,
-  fails: a revision's manifest (its block map fails, EIO in PdMount, DESIGN §6.3), and names, passphrases, hash keys,
+  fails: a revision's manifest (its block map fails, EIO in PdMount, docs/design/06-read-path.md §6.3), and names, passphrases, hash keys,
   content keys and memberships are reported unverified (P27; refused from M6.0.6 on).
 - **Fix:** every verification takes `.at_date(crate::server_time::check_now())`. The sites, found with `git grep` for
   `Verifier`, `with_verification_key(s)`, `verify_` and `Decryptor` on `pdmount-0.5`:
@@ -1081,10 +1081,10 @@ patch's **0.5.1** line says what the rebase found and changed.
   (`RevisionReader.cs` `VerifyManifestAsync`, `fileDownloader.ts` `internalDownloadToStream`); the JS seekable stream
   verifies neither the manifest nor the block hash.
 - **Behaviour change:** none for existing callers.
-- **PdMount:** `pdmount-backend/src/block_lists.rs` and the adapter (DESIGN §6.1): the layout from the node's claimed
+- **PdMount:** `pdmount-backend/src/block_lists.rs` and the adapter (docs/design/06-read-path.md §6.1): the layout from the node's claimed
   block sizes, a read's page in pages of 20, the other pages for the manifest beside the first download, the bytes once
   the manifest verified, a page listed again alone after 10 min; the thumbnail's reference is one page without URLs
-  (`get_revision` with `NoBlockUrls`, DESIGN §14.5).
+  (`get_revision` with `NoBlockUrls`, docs/design/14-cli-socket-operations.md §14.5).
 - **Tests:** a page is sorted and contiguous from its start; a gap, another start or a repeat is incomplete; indices
   start at 1; hashes from pages verify as the whole listing, and a tampered, missing or empty hash fails.
 - **Branch:** `0.5/feat/block-list-range`, from `pdmount-0.5` at `10a4471` (on P3 and P17).
@@ -1171,6 +1171,9 @@ PdMount pins (M7.0.4b reads the amended authors).
 M7.0.5 and M7.0.6a (2026-12-15): P2's amendment `dbad49d` merged with `--no-ff` on `5cc72a7` (`420f613`), then P27's
 amendment `20b7ba7` (`41fd9a0`), both without a conflict. `cargo test -p proton-drive-sdk -p proton-sdk-rs2` passes on
 the tip (365 tests, 1 ignored). Not pushed; PdMount builds against it through a local override until the pin moves.
+M7.0.7a (2026-12-15): P2's review fix `95635fb` merged with `--no-ff` on `41fd9a0` (`c48890d`), then P27's `b255955`
+(`488b96d`), first on a trial branch, then as `pdmount-0.5`. Tip `488b96d` (378 tests, 1 ignored). Not pushed; PdMount
+still pins `5cc72a7` and builds against `488b96d` through a local override (`docs/agent-brief.md`).
 
 On 0.4 (history): `pdmount` = `base/0.4.0` + the branches without the prefix, merged with `--no-ff`. It also contains
 `8c7ff8b`, the test-only fix above. Checks on 2026-10-19: 236 SDK tests pass (baseline 150), pdcli builds and its tests
@@ -1211,7 +1214,7 @@ adds API); they still hold against 0.5.1, except where the P9 row says otherwise
 
 What the rebase onto 0.5.1 (M6.0.1) found in upstream's changes since 0.4.0, apart from the patches' 0.5.1 lines above.
 
-**Findings (DESIGN.md §2.2):** F2 is fixed upstream (P1); F8 in part (P9). F1, F3–F7, F9–F11, F12 (events) and F13 (login)
+**Findings (docs/design/02-background-findings.md §2.2):** F2 is fixed upstream (P1); F8 in part (P9). F1, F3–F7, F9–F11, F12 (events) and F13 (login)
 are unchanged. F14: the new `get_node_hierarchy` reads through the entity cache too.
 
 **Behaviour changes that reach PdMount** (no PdMount code change was needed):
@@ -1232,7 +1235,7 @@ are unchanged. F14: the new `get_node_hierarchy` reads through the entity cache 
 - `get_node_hierarchy` (`sdk/client.rs:716-738`): a node and its ancestors, one cached `get_node` each.
 - `copy_nodes` (`sdk/client.rs:1153`).
 - `get_event_scheduler` (`sdk/client.rs:1261`) and `EventScheduler` (`sdk/event_scheduler.rs`), the official clients'
-  polling cadence (DESIGN.md §9.2).
+  polling cadence (docs/design/09-sync-engine.md §9.2).
 - `FileDownloader::open_block_reader` (`sdk/node/file/download.rs:218`; see P3).
 - `error::is_transient_error` (`sdk/error.rs:197`; P8 extends it).
 - Photos `get_timeline_hash_page` (`sdk/photo.rs:515`).
@@ -1245,8 +1248,8 @@ the note of 0.4.0 (a compatibility boundary expected late 2026 or early 2027), w
 
 ## Known gaps after M0.2
 
-- **P3:** `download_range` builds a `BlockMap` on every call. PdMount keeps its own map per revision instead (DESIGN.md §6.1).
+- **P3:** `download_range` builds a `BlockMap` on every call. PdMount keeps its own map per revision instead (docs/design/06-read-path.md §6.1).
 - **P4:** `Media` is not copied into `additional_claimed_metadata`. Anonymous revisions are not signature-checked. (Legacy block-size ordering is applied since M6.0.4.11.)
-- **P9:** `DefaultAuthenticationApiClient` still hard-codes `https://drive-api.proton.me/` for the auth endpoints. The Drive API clients still do not refresh on a 401; the PdMount backend adapter does that (DESIGN.md §12.3).
-- **P10:** no name validation on rename or move (the C# SDK has `ValidateNodeName`). PdMount validates names itself (DESIGN.md §8.8).
+- **P9:** `DefaultAuthenticationApiClient` still hard-codes `https://drive-api.proton.me/` for the auth endpoints. The Drive API clients still do not refresh on a 401; the PdMount backend adapter does that (docs/design/12-authentication-session.md §12.3).
+- **P10:** no name validation on rename or move (the C# SDK has `ValidateNodeName`). PdMount validates names itself (docs/design/08-namespace-operations.md §8.8).
 - The legacy, unused `node::download::BlockDownloader` has no hash check.

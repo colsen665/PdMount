@@ -1,4 +1,4 @@
-//! Write gate, permission checks and the per-path access rules (DESIGN.md §11).
+//! Write gate, permission checks and the per-path access rules (docs/design/11-access-control.md §11).
 
 use super::*;
 
@@ -15,7 +15,7 @@ impl Engine {
 
     /// Opens or closes the write gate. Closed, every write path answers
     /// EROFS, as `mount -o ro` does, and reported modes lose their write
-    /// bits; work already accepted still uploads (§11.4). The kernel's
+    /// bits; work already accepted still uploads (docs/design/11-access-control.md §11.4). The kernel's
     /// cached attributes are invalidated, so the modes change at once.
     pub fn set_write_gate(&self, open: bool) {
         if self.write_gate.swap(open, Ordering::SeqCst) != open {
@@ -98,7 +98,7 @@ impl Engine {
         Ok(())
     }
 
-    /// Reported attributes lose their write bits in `ro` subtrees (§11.2).
+    /// Reported attributes lose their write bits in `ro` subtrees (docs/design/11-access-control.md §11.2).
     pub(super) fn masked(&self, mut attr: Attr) -> Attr {
         if self.writes_closed() {
             attr.perm &= !0o222;
@@ -134,7 +134,7 @@ impl Engine {
         Ok(ino)
     }
 
-    /// `access set ro|rw <path>` (§11.4). Returns how many pending journal
+    /// `access set ro|rw <path>` (docs/design/11-access-control.md §11.4). Returns how many pending journal
     /// entries are in the subtree; they still upload.
     pub async fn access_set(
         self: &Arc<Self>,
@@ -227,7 +227,7 @@ impl Engine {
     }
 
     /// Imports `[[access.rule]]` from the config once per path; from then on
-    /// the database is authoritative (§11.5).
+    /// the database is authoritative (docs/design/11-access-control.md §11.5).
     pub async fn import_config_rules(self: &Arc<Self>) {
         for rule in self.config.access.rule.clone() {
             let key = format!("access_config_imported:/{}", rule.path.trim_matches('/'));

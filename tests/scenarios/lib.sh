@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared setup for the scenario scripts (DESIGN.md §15.3). Source it.
+# Shared setup for the scenario scripts (docs/design/15-testing-strategy.md §15.3). Source it.
 #
 # A scenario calls prepare_mount, makes its changes, calls verify_cycle, then
 # checks the result. verify_cycle does what VERIFY_MODE asks for between the
@@ -50,6 +50,60 @@
 #                TEST_ROOT, ROOT_A and ROOT_B point into it (<share>/pdmount-test). Path commands
 #                (`access`, `conflicts`, ...) reach My Files only (D110), so the A scenarios
 #                skip, and the M scenarios read their conflicts from the daemon's log
+#
+# Functions a scenario calls (helpers used only inside this file are left out):
+#
+# Output and checks
+#   step, fail             — print a `==>` heading; print FAIL and exit 1
+#   expect_eq              — fail unless <got> equals <want>
+#   assert_same_tree       — fail unless rsync finds nothing to do between two trees (mtime/size and checksum)
+#   check_hot_path         — fail unless the daemon's hot_path_network_calls is 0
+#   expect_conflicts       — fail unless a device's open conflicts below a path are exactly the given kinds
+#   conflict_copies        — list the entries of a directory that look like conflict copies
+#   remote_temp_names      — rsync/git temporaries uploaded to the fake and gone from the mount (must be none)
+#   expect_on_drive        — fail unless the fake drive holds what was written to a directory (reset, remount, diff)
+#   expect_log             — fail unless the daemon's log since log_mark has a line matching a regex
+# Setup and cleanup
+#   make_workdir           — set $work to a scratch directory, removed at exit; scenario_cleanup also lifts a fault, stops the stubs
+#   scenario_area          — set $area to an empty directory below $TEST_ROOT; marks the fake's change log
+#   prepare_mount          — mount if needed, seed the fake; with VERIFY_MODE=second also mount B
+#   prepare_two            — both devices for the M scenarios (live mode only, else skip)
+#   x_live_only            — skip the scenario outside live mode (X scenarios stop the daemon themselves)
+#   require_m1             — fail unless the M1 dataset is on the drive
+#   ensure_dataset, ensure_fake_drive — generate the local dataset; seed the fake drive from it
+#   remove_fake_dir        — remove a fake drive directory (refuses anything that is not one)
+#   private_root           — create a directory only this user can enter; refuse a symlink or another user's (also soak, bench)
+#   make_tree, write_files — create a deterministic tree; write n files of k KiB and keep copies in $work
+#   git_env, dir_time_flags — export git's deterministic environment; rsync flag for `fresh`/`second` modes
+#   x_config_save, x_config, x_restore, x_config_file — keep the profile's config, append TOML lines, put it back
+# Mounts and daemons
+#   pd, pd2                — run `pdmount` for device A / B with the profile and secrets flags
+#   status_text, status_text2 — `pdmount status` of A / B (exit 1 tolerated)
+#   is_mounted, is_mounted_second — whether A / B is mounted
+#   mount_now, mount_second — mount A / B
+#   verify_cycle           — what VERIFY_MODE asks for between a scenario's changes and its checks
+#   device_uid, need_uid_a — the SDK client UID of a device (`pdmount-<id>`); $uid_a for A
+#   daemon_pid, kill_daemon, term_daemon — A's daemon pid; kill -9 it; SIGTERM it and set $stop_ms
+#   daemon_log, log_mark, log_since_mark — the log's path; remember its size; the log since then
+#   now_ms                 — milliseconds since the epoch
+# Waits
+#   wait_queue_empty, wait_queue_empty2 — until A's / B's upload and namespace queue is drained
+#   event_barrier          — until the daemon's event stream has caught up (fake: a file made by another client shows)
+#   send_marker            — a marker file written on one device shows on the other within the visibility SLO (D037)
+#   sync_devices           — both queues drained and a marker gone each way
+#   wait_visible, wait_content — until a path exists / reads as the given content
+#   hold_open, release_hold — keep a file open for writing under a name; close it
+#   reach_b_while_held     — A's change reaches B while B's held file is open, then release and sync
+# Fake drive
+#   fake_changes, fake_change_mark — the fake's change log after a number; the latest number
+#   fake_fault             — `pdmount fake fault ...` on the fake drive; cleared at exit
+#   a_offline, a_back      — device A offline from the fake; online again, queues drained, devices synced
+# Buses and stubs (M6.1, D138)
+#   need_dbus_daemon       — skip the scenario when dbus-daemon is missing
+#   start_session_bus      — a private session bus; sets $bus_address (needs $work)
+#   start_notify_stub, stop_notify_stub — the notification stub on a bus (sets $notify_pid); stop it
+#   start_file_manager_stub, stop_file_manager_stub — the FileManager1 stub (sets $fm_pid); stop it
+#   notify_lines, notify_count — the notifications a stub logged: the JSON lines; their number
 set -euo pipefail
 
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
@@ -308,7 +362,10 @@ require_m1() {
 
 # Waits until no upload or namespace change is pending (`pdmount status`
 # reports `Queue: 0 pending`, and `0 pending` on each tree line of a further
-# root). Daemons without a queue line pass at once.
+# root). Daemons without a queue line pass at once. Not drained yet: a
+# `status` that printed nothing (it failed: a timeout, a daemon shutting
+# down), and a further root still `mounting`: it lists only the trees
+# opened so far (D150), and more may open with changes.
 wait_queue_of() { # <status function>
     local deadline=$((SECONDS + ${QUEUE_TIMEOUT:-600})) line text trees
     while :; do
@@ -317,7 +374,13 @@ wait_queue_of() { # <status function>
         trees=$(sed -nE 's/^  .*: (writable|read-only)[^,]*, ([0-9]+) pending, .*/\2/p' <<<"$text" |
             awk '{ sum += $1 } END { print sum + 0 }')
         [[ $trees == 0 ]] || line="$line; further trees: $trees pending"
-        [[ -z "$line" || "$line" =~ ^Queue:\ +0\ pending[^\;]*$ ]] && return 0
+        if [[ -z $text ]]; then
+            line="no status"
+        elif grep -Eq '^Root: .*\): mounting(, read-only)?$' <<<"$text"; then
+            line="$line; a further root is mounting"
+        elif [[ -z "$line" || "$line" =~ ^Queue:\ +0\ pending[^\;]*$ ]]; then
+            return 0
+        fi
         ((SECONDS < deadline)) || fail "the queue did not drain within ${QUEUE_TIMEOUT:-600} s: $line"
         sleep 1
     done
@@ -440,7 +503,7 @@ scenario_cleanup() {
 
 # ---- Private session buses and the notification stub (M6.1, D138) ----
 #
-# Notifications go over D-Bus (notify.rs), so a scenario that checks them runs
+# Notifications go over D-Bus (notify/client.rs), so a scenario that checks them runs
 # a private session bus with `pdmount fake notifications serve` on it, and
 # starts the daemons with DBUS_SESSION_BUS_ADDRESS set to it. The log has one
 # JSON line per call (summary, body, actions, replaces_id, id; the bus too).
@@ -614,7 +677,7 @@ fake_change_mark() {
 }
 
 # Names created remotely that look like rsync or git temporaries and no
-# longer exist on the mount: those must never have been uploaded (§7.3). A
+# longer exist on the mount: those must never have been uploaded (docs/design/07-write-path.md §7.3). A
 # temporary that still exists (left by a process killed with the daemon) is
 # a real file.
 remote_temp_names() {
@@ -636,7 +699,7 @@ git_env() {
     export GIT_AUTHOR_DATE='2026-10-20T00:00:00Z' GIT_COMMITTER_DATE='2026-10-20T00:00:00Z'
 }
 
-# ---- M scenarios: two devices (live mode, DESIGN.md §15.3) ----
+# ---- M scenarios: two devices (live mode, docs/design/15-testing-strategy.md §15.3) ----
 
 # Device A is $MNT, device B is $MNT2.
 ROOT_A=$MNT/pdmount-test
@@ -764,7 +827,7 @@ a_back() {
     sync_devices
 }
 
-# ---- X scenarios: the flush at a stop (M5, DESIGN.md §15.3, D075, D091) ----
+# ---- X scenarios: the flush at a stop (M5, docs/design/15-testing-strategy.md §15.3, D075, D091) ----
 
 # They stop the daemon themselves, so other verify modes add nothing.
 x_live_only() {

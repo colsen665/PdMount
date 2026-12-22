@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A3 (DESIGN.md §15.3): `access set rw <dir>` or `access unset` at runtime:
+# A3 (docs/design/15-testing-strategy.md §15.3): `access set rw <dir>` or `access unset` at runtime:
 # everything succeeds again without a remount, and the original modes
 # reappear.
 source "$(dirname "$0")/lib.sh"

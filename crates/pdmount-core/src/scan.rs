@@ -1,4 +1,4 @@
-//! The bulk-read guard (DESIGN.md §6.4, D081, D111).
+//! The bulk-read guard (docs/design/06-read-path.md §6.4, D081, D111).
 //!
 //! A thumbnailer, a recursive `grep` or a content-type sniffer opens many
 //! different files in quick succession and reads the start of each. Read

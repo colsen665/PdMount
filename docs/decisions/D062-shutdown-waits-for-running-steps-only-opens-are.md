@@ -1,0 +1,12 @@
+# D062 — Shutdown waits for running steps only; opens are not refused
+- **Status:** accepted
+- **Decided by:** claude
+- **Date:** 2026-10-31
+- **Context:** §14.4 listed "stop accepting new opens" and a wait for uploads, and neither existed: `Engine::shutdown` aborted its tasks at once, and a running upload died with the process. M4.12 adds the wait. D075 (M5.1) widens it to a flush of what is queued.
+- **Decision:**
+  - At SIGTERM, SIGINT or `unmount` the journal stops starting steps. `Engine::shutdown` then waits up to `timeouts.shutdown_grace` until no upload holds a permit and no entry has a step running, and goes on as before.
+  - New opens are not refused: anything accepted stays pending and resumes at the next mount, so refusing would only turn a harmless write into an error.
+  - The wait comes after the unmount and the session's end (at most 10 s), so a stop takes at most 10 s + grace + the commit. `unmount --force` sends SIGKILL after `shutdown_grace` + 30 s instead of 30 s, and `unmount` waits for the larger of that and 60 s for the daemon to go.
+- **Alternatives:** Waiting for everything pending (that is D075's flush, M5); aborting at once (works, since the journal retries, but repeats the whole upload).
+- **Consequences:** a stop can take as long as the grace longer than before. An upload cut off by the grace is uploaded again at the next mount, and a commit that reached the server is adopted by its SHA-1, as after a crash.
+- **Refs:** docs/design/14-cli-socket-operations.md §14.4, App. B; docs/plans/m4.md M4.12; D075. Accepted by user 2026-11-01.

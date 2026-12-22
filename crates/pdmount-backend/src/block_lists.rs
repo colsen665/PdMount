@@ -1,4 +1,4 @@
-//! A revision's block list, read by range (DESIGN.md §6.1, D135).
+//! A revision's block list, read by range (docs/design/06-read-path.md §6.1, D135).
 //!
 //! A read lists only the page of the block it reads: [`BLOCK_PAGE_SIZE`]
 //! blocks from the page's first index, with each block's storage target and

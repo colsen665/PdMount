@@ -1,4 +1,4 @@
-"""Checks the daemon's latencies against the DESIGN.md §5.7 SLOs (D057).
+"""Checks the daemon's latencies against the docs/design/05-low-latency.md §5.7 SLOs (D057).
 
 Usage: pdmount stats --json | slo.py
        slo.py <stats.json> ...     several rounds: the median of each key's p99 (D086)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X1 (DESIGN.md §15.3, D075): files written just before SIGTERM, within the
+# X1 (docs/design/15-testing-strategy.md §15.3, D075): files written just before SIGTERM, within the
 # upload debounce, are all on the drive before the daemon exits, well under
 # the grace. Fake with the network profile.
 source "$(dirname "$0")/lib.sh"
@@ -24,7 +24,7 @@ write_files "$area" x1 20 16
 head -c 3145728 /dev/urandom >"$work/x1/big"
 cp "$work/x1/big" "$area/big"
 # A shared writable mapping dirtied and kept, never synced: its pages are in
-# the kernel until the flush's syncfs writes them back (DESIGN §14.4).
+# the kernel until the flush's syncfs writes them back (docs/design/14-cli-socket-operations.md §14.4).
 head -c 65536 /dev/zero >"$area/mapped"
 head -c 65536 /dev/urandom >"$work/x1/mapped"
 python3 -I - "$area/mapped" "$work/x1/mapped" "$work/mapped.ready" <<'PY' &

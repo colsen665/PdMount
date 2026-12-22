@@ -220,7 +220,7 @@ impl BlockCache {
         Ok(cache)
     }
 
-    /// Above 90 % of the cap, evicts down to 80 % (§6.2): with other trees
+    /// Above 90 % of the cap, evicts down to 80 % (docs/design/06-read-path.md §6.2): with other trees
     /// on the cap, by [`DiskBudget::enforce`]'s rule. Called with no lock
     /// held, after this cache's bytes grew.
     pub(super) fn enforce_cap(&self) {
@@ -635,7 +635,7 @@ impl BlockCache {
     }
 
     /// Inserts a just-uploaded revision from its local snapshot, split into
-    /// `block_size` blocks (§6.4), so reading it back downloads nothing.
+    /// `block_size` blocks (docs/design/06-read-path.md §6.4), so reading it back downloads nothing.
     /// Each block is sealed in a pool slot; none goes into the RAM cache.
     pub async fn seed(
         &self,

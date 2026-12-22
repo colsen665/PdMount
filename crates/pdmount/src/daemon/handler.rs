@@ -19,7 +19,7 @@ pub(super) async fn login_reply(
     force: bool,
 ) -> Value {
     if late.wait().is_some() {
-        crate::credentials::retry_keyring();
+        crate::session::credentials::retry_keyring();
         match late.retry_and_wait(login_attempt_wait()).await {
             keywait::Attempt::Running => {
                 return control::failed(
@@ -62,7 +62,7 @@ pub(super) fn request_handler(
     unmount_tx: tokio::sync::mpsc::Sender<()>,
     roots: Option<Arc<crate::roots::Roots>>,
 ) -> control::Handler {
-    let checks = Arc::new(crate::signatures::Checks::default());
+    let checks = Arc::new(crate::commands::signatures::Checks::default());
     Arc::new(move |request| {
         let roots = roots.clone();
         let checks = Arc::clone(&checks);
@@ -124,8 +124,8 @@ pub(super) fn request_handler(
                         incoming: engine.incoming_markers(),
                         incoming_not_read: engine.incoming_not_read(),
                         keyring_wait: late.waiting(),
-                        desktop_bus: crate::bus::status_text(),
-                        attached_bus: crate::bus::attached(),
+                        desktop_bus: crate::session::bus::status_text(),
+                        attached_bus: crate::session::bus::attached(),
                         tokens_unsaved: auth.and_then(|auth| auth.unsaved()),
                         server_time_offset: pdmount_backend::proton::server_time_offset(),
                         signatures_found: engine.signature_counts().0,
@@ -204,7 +204,9 @@ pub(super) fn request_handler(
                         }
                     }))
                 }
-                Request::Stats { reset } => control::ok(crate::stats::reply(&engine, reset)),
+                Request::Stats { reset } => {
+                    control::ok(crate::commands::stats::reply(&engine, reset))
+                }
                 Request::PinSet { path } => {
                     control::reply(engine.pin_set(&path).await.map(|()| control::Done {}))
                 }
@@ -272,7 +274,7 @@ pub(super) fn request_handler(
                         blocks: stats.blocks,
                         pinned_bytes: stats.pinned_bytes,
                         protected_revisions: stats.protected_revisions,
-                        pool: crate::stats::pool_reply(&engine),
+                        pool: crate::commands::stats::pool_reply(&engine),
                     })
                 }
                 Request::CacheGc { target } => {
@@ -286,17 +288,29 @@ pub(super) fn request_handler(
                     }))
                 }
                 Request::CacheWipe { path, absolute } => {
-                    crate::cache::wipe_reply(&engine, &mountpoint, roots.as_deref(), path, absolute)
-                        .await
+                    crate::commands::cache::wipe_reply(
+                        &engine,
+                        &mountpoint,
+                        roots.as_deref(),
+                        path,
+                        absolute,
+                    )
+                    .await
                 }
                 Request::SignaturesList => {
-                    crate::signatures::list_reply(&engine, roots.as_deref()).await
+                    crate::commands::signatures::list_reply(&engine, roots.as_deref()).await
                 }
                 Request::SignaturesAccept { id } => {
-                    crate::signatures::accept_reply(&engine, roots.as_deref(), &id).await
+                    crate::commands::signatures::accept_reply(&engine, roots.as_deref(), &id).await
                 }
                 Request::SignaturesCheck { path, start } => {
-                    crate::signatures::check_reply(&engine, roots.as_deref(), &checks, path, start)
+                    crate::commands::signatures::check_reply(
+                        &engine,
+                        roots.as_deref(),
+                        &checks,
+                        path,
+                        start,
+                    )
                 }
                 Request::UnmountRoot { mountpoint } => match &roots {
                     Some(roots) => control::reply(

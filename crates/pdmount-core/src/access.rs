@@ -1,4 +1,4 @@
-//! Per-path access rules (DESIGN.md §11, D011, D019).
+//! Per-path access rules (docs/design/11-access-control.md §11, D011, D019).
 //!
 //! A rule sets an entry and everything below it to `ro` or `rw`; the
 //! nearest rule on the way up to the root decides, else `access.default`.

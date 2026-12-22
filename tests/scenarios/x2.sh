@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X2 (DESIGN.md §15.3, D075): a queue larger than the grace can upload. The
+# X2 (docs/design/15-testing-strategy.md §15.3, D075): a queue larger than the grace can upload. The
 # daemon exits within the grace after SIGTERM; the next mount uploads the
 # rest; nothing is lost. A second SIGTERM during the flush stops the daemon
 # at once, with a store commit (D092). Fake with the network profile.

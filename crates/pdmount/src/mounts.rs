@@ -1,4 +1,4 @@
-//! Mount table lookups (DESIGN.md §14.4). The mount table is read from
+//! Mount table lookups (docs/design/14-cli-socket-operations.md §14.4). The mount table is read from
 //! `/proc/self/mountinfo` instead of calling `stat` on the mountpoint, which
 //! hangs or fails with ENOTCONN on a dead FUSE mount; [`is_dead`] asks the
 //! mount itself, bounded.

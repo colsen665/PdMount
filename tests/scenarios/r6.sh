@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R6 (DESIGN.md §15.3): `rsync -a M/dst/ out/`, then again. The second run
+# R6 (docs/design/15-testing-strategy.md §15.3): `rsync -a M/dst/ out/`, then again. The second run
 # transfers nothing, and out/ equals the source by checksum.
 source "$(dirname "$0")/lib.sh"
 ensure_dataset

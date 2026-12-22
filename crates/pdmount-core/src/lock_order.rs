@@ -16,7 +16,7 @@ pub(crate) enum Rank {
     Staging,
     /// The map from inode to staging.
     StagedMap,
-    /// Access rules (§11).
+    /// Access rules (docs/design/11-access-control.md §11).
     Access,
     Tree,
     /// Locks that take nothing while held: journal entries, the conflict

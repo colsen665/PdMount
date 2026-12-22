@@ -119,7 +119,7 @@ out. For a shutdown started from the desktop or with `loginctl`/`systemctl`, the
 uploads and shows "PdMount: uploading N changes before shutdown"; logind waits at most its `InhibitDelayMaxSec` (5 s unless root
 raised it). The log says how many entries were flushed, or how many are left for the next mount. That mount warns in the log and
 with "PdMount: N changes from the last session are still uploading", and says when they are uploaded; the same after a crash with
-changes queued. Details: DESIGN.md §14.4.
+changes queued. Details: docs/design/14-cli-socket-operations.md §14.4.
 
 **After a crash** or `kill -9`, or when the mount hangs, the folder answers "Transport endpoint is not connected" and `mount`
 reports a stale mount. Clear it, then mount again; no reboot is needed:
@@ -189,7 +189,11 @@ mountpoint = "~/ProtonDrive-Shared"
   edits that stayed local in a local-only folder are not deleted: they go to
   `~/.local/share/pdmount/<profile>/orphaned/<share> (<date-time>)/`, the files under `files/` at their paths in the
   share, with `pdmount-orphaned.json` listing every change (renames and deletions included; a local-only file as
-  `local-only`, an edit of an uploaded file in a local-only folder as `not-uploaded`). A notification says so,
+  `local-only`, an edit of an uploaded file in a local-only folder as `not-uploaded`, and a folder this device made
+  in the share since it was mounted, holding a listed change other than a deletion or itself moved or renamed, as
+  `create-folder`; depending on what noticed the share's going first, a move, rename or deletion, alone or with other
+  changes, may be listed differently or be missing, and a folder of the share may also be listed as `create-folder`,
+  but the files' contents are under `files/` either way). Copying `files/` restores the folders too. A notification says so,
   and `pdmount status` shows an `Orphaned:` line for each such folder until you delete it. A file whose earlier
   content could no longer be read is listed with the reason, and the share's raw local state is kept beside it in
   `state/`.
@@ -392,7 +396,7 @@ At most 16 markers are read per drive or share; `status` shows at most 5 lines a
 7 days is shown as `stale`; one whose content is not a valid marker (wrong format, a time no clock can hold) is ignored
 and logged. It is best effort: nothing is written when the machine is offline, loses
 power or crashes, so the absence of a marker proves nothing. In the mount `.pdmount` is read-only ("Read-only file system"),
-so `rsync --delete` on the root cannot remove it. Details: DESIGN.md §14.4.
+so `rsync --delete` on the root cannot remove it. Details: docs/design/14-cli-socket-operations.md §14.4.
 
 ## Access rules
 
@@ -578,12 +582,12 @@ server, in which case only what is pending inside it goes.
 
 Files you read are kept in an encrypted block cache of up to `cache.max_bytes` (10 GiB by default); the oldest blocks are evicted first.
 With further roots (`[[roots]]`) the cap covers My Files and all of them together; a root can use free room, but never pushes My
-Files below half of the cap. `status` and `cache stats` then show the profile's total against the cap (DESIGN.md §14.5).
+Files below half of the cap. `status` and `cache stats` then show the profile's total against the cap (docs/design/14-cli-socket-operations.md §14.5).
 
 **Many files at once.** When programs open many different files in quick succession (a file manager making thumbnails, a
 recursive `grep`, a cold copy out of the mount), PdMount treats their first megabytes as a *scan*: they download one at a time,
 after whatever you open yourself, without readahead, and fill at most 10 % of the cache. A file you open on its own, and the rest of
-a large file being copied, are read at full speed. The thresholds are in `[scan]` (DESIGN.md §6.4, Appendix B); `scan.opens = 0`
+a large file being copied, are read at full speed. The thresholds are in `[scan]` (docs/design/06-read-path.md §6.4, docs/design/appendix-b-configuration.md); `scan.opens = 0`
 turns this off, for instance for a cold copy of many small files that should run unthrottled. `pdmount stats` counts `scans` and
 `scan_reads`.
 
@@ -765,4 +769,4 @@ You don't need to raise `ulimit -n`: the number of pending files is not limited 
 ## Configuration
 
 The configuration is `~/.config/pdmount/<profile>.toml`; without one, the defaults apply. Every key and its default is in
-[DESIGN.md, Appendix B](../DESIGN.md#appendix-b-configuration-reference).
+[the design's Appendix B](design/appendix-b-configuration.md).

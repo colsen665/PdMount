@@ -1,4 +1,4 @@
-//! File content: open, read, write, truncate, flush and fsync (DESIGN.md §5, §7).
+//! File content: open, read, write, truncate, flush and fsync (docs/design/05-low-latency.md §5, docs/design/07-write-path.md §7).
 
 use super::*;
 
@@ -114,7 +114,7 @@ impl Engine {
     }
 
     /// `flush` (close): returns an upload error deferred on this inode
-    /// once (§7.8). Never waits for uploads.
+    /// once (docs/design/07-write-path.md §7.8). Never waits for uploads.
     pub fn flush(&self, handle: u64) -> Result<()> {
         let ino = self.file(handle)?.ino;
         let error = self
@@ -138,7 +138,7 @@ impl Engine {
         if !file.writable {
             return Err(CoreError::Errno(nix::libc::EBADF));
         }
-        // Handles opened before a switch to `ro` are refused too (§11.4).
+        // Handles opened before a switch to `ro` are refused too (docs/design/11-access-control.md §11.4).
         self.ensure_writable(file.ino)?;
         // Changes nothing (POSIX): not the size, not the times.
         if data.is_empty() {
@@ -156,6 +156,8 @@ impl Engine {
             staged.write(offset, data)?;
             let mut tree = self.tree.write();
             let node = tree.get_mut(file.ino).ok_or(CoreError::NotFound)?;
+            // Also the first write to a kept file, whose staging is not
+            // marked before (D151): its row stops naming the revision here.
             let first = !node.content_pending();
             node.content = Content::Staged;
             node.size = staged.size();
@@ -469,29 +471,10 @@ impl Engine {
         ))
     }
 
-    /// `fsync` in `local` mode (§5.6): staging data and the store are on
+    /// `fsync` in `local` mode (docs/design/05-low-latency.md §5.6): staging data and the store are on
     /// disk when it returns.
     pub async fn fsync(&self, ino: Ino) -> Result<()> {
-        if let Some(staged) = self.staged_entry(ino) {
-            let map = Arc::clone(&self.staged);
-            let store = Arc::clone(&self.store);
-            tokio::task::spawn_blocking(move || {
-                let mut guard = staged.lock();
-                // One replaced meanwhile was clean or dropped: nothing of it
-                // needs to reach the disk.
-                let current = map
-                    .lock()
-                    .get(&ino)
-                    .is_some_and(|entry| Arc::ptr_eq(entry, &staged));
-                if current {
-                    store.outside_wal_sync(|| guard.sync())
-                } else {
-                    Ok(())
-                }
-            })
-            .await
-            .map_err(|e| CoreError::Internal(e.to_string()))??;
-        }
+        self.sync_staging(ino).await?;
         // Taken before the commit, so the cleared error is on disk too.
         let error = self
             .tree
@@ -506,7 +489,33 @@ impl Engine {
         }
     }
 
-    /// Whether `fsync` of `ino` waits for the upload (§5.6).
+    /// Puts the staging data of `ino`, if it has a staging, on disk.
+    pub(super) async fn sync_staging(&self, ino: Ino) -> Result<()> {
+        let Some(staged) = self.staged_entry(ino) else {
+            return Ok(());
+        };
+        let map = Arc::clone(&self.staged);
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = staged.lock();
+            // One replaced meanwhile was clean or dropped: nothing of it
+            // needs to reach the disk.
+            let current = map
+                .lock()
+                .get(&ino)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &staged));
+            if current {
+                store.outside_wal_sync(|| guard.sync())
+            } else {
+                Ok(())
+            }
+        })
+        .await
+        .map_err(|e| CoreError::Internal(e.to_string()))??;
+        Ok(())
+    }
+
+    /// Whether `fsync` of `ino` waits for the upload (docs/design/05-low-latency.md §5.6).
     pub fn fsync_is_remote(&self, ino: Ino) -> bool {
         self.config.fsync.mode == crate::config::FsyncMode::Remote
             || (!self.fsync_remote.is_empty()

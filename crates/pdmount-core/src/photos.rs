@@ -71,11 +71,16 @@
 //!
 //! - `photos.rs` (here): [`PhotosTree`], its options, opening, and the
 //!   [`ReadOnlyTree`] the FUSE layer calls.
-//! - `model.rs`: [`Model`], years, months, photos and their inode numbers.
-//! - `rows.rs`: the store's `photos` table and the stage markers.
-//! - `sync.rs`: the background stages: timeline reads, events, names.
-//! - `thumbnails.rs`: the thumbnails of the months opened (M5.13b).
-//! - `tests.rs`: the tests; `tests/session.rs`: the tree beside an engine
+//! - `model`: [`Model`], years, months, photos and their inode numbers
+//!   (docs/design/14-cli-socket-operations.md §14.5.4).
+//! - `rows`: the store's `photos` table and the stage markers (docs/design/14-cli-socket-operations.md §14.5.5).
+//! - `sync`: the background stages: timeline reads, events, names
+//!   (docs/design/14-cli-socket-operations.md §14.5.4).
+//! - `thumbnails`: the thumbnails of the months opened (docs/design/14-cli-socket-operations.md §14.5.6, M5.13b,
+//!   D115).
+//! - `wipe`: `cache wipe` in the Photos tree: all of its block cache or the
+//!   blocks at or below a path (M6.0.10).
+//! - `tests`: the tests; `tests/session.rs`: the tree beside an engine
 //!   tree on the session's gate and bulk-read guard.
 
 mod model;
@@ -129,7 +134,7 @@ pub struct PhotosOptions {
     pub state_db: PathBuf,
     pub cache: CacheOptions,
     pub config: Config,
-    /// The session's connectivity (§9.6); `None`: one of its own.
+    /// The session's connectivity (docs/design/09-sync-engine.md §9.6); `None`: one of its own.
     pub health: Option<Arc<Health>>,
     /// The month of a capture time: [`local_month`] in the daemon.
     pub placer: Placer,
@@ -799,7 +804,7 @@ impl PhotosTree {
     /// For a read of `len` bytes at `offset` through `handle`: counts them
     /// on the handle and, unless it is a scan read, takes the blocks it uses
     /// out of the scan blocks and runs the engine's sequential readahead
-    /// (§5.3, D135) with the session's readahead permits.
+    /// (docs/design/05-low-latency.md §5.3, D135) with the session's readahead permits.
     fn readahead(&self, handle: u64, file: &OpenPhoto, layout: &Layout, offset: u64, len: u64) {
         let (ahead, scan) = {
             let mut files = self.files.lock();

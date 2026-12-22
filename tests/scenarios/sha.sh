@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M1 content check (DESIGN.md §16): every file of the dataset, including
+# M1 content check (docs/design/16-milestones.md §16): every file of the dataset, including
 # the 5 MiB, 41 MiB and 2 GiB files, has the sha256 it was generated with.
 source "$(dirname "$0")/lib.sh"
 ensure_dataset

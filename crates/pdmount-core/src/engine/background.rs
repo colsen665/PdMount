@@ -119,6 +119,12 @@ impl Engine {
                 .spawn(async move { this.keep_ignore_rules().await }),
         );
         self.refresh_ignore();
+        self.hold_all_local_content();
+        let this = Arc::clone(self);
+        tasks.push(
+            self.runtime
+                .spawn(async move { this.keep_local_content().await }),
+        );
         let this = Arc::clone(self);
         tasks.push(
             self.runtime

@@ -3,7 +3,7 @@
 //! the retry, an event pass or the next mount sees the node at its own
 //! temporary name, which it never takes as its local name.
 
-use super::*;
+use super::support::*;
 use std::collections::BTreeMap;
 
 /// What happens between the lost reply and the end.

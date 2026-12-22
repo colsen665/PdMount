@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M3 (DESIGN.md §15.3, §10.5): remote delete against a local edit. Device B
+# M3 (docs/design/15-testing-strategy.md §15.3, docs/design/10-multi-device-conflicts.md §10.5): remote delete against a local edit. Device B
 # has a file open for writing and has written to it; device A deletes the
 # file and uploads. B learns of the delete while the file is open; its edit
 # wins: after the close the file exists again on both devices with B's

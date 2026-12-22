@@ -92,9 +92,9 @@ for the first time, the release pipeline; SDK fork `pdmount-0.5` `70f10ff` on up
   LRU and pinned blocks (A4: no descriptor reused for another inode, nothing pinned or evicted that breaks a read; T2); the key store
   `sdk-keys.db` and its move out of `sdk-secrets.db` (D085; A1); the fake's `profile.json` and other test switches staying out of shipped builds.
 
-- M5 surfaces (M5.1): the system bus connection (`crates/pdmount/src/logind.rs`): logind's delay lock and PrepareForShutdown (T1:
+- M5 surfaces (M5.1): the system bus connection (`crates/pdmount/src/service/logind.rs`): logind's delay lock and PrepareForShutdown (T1:
   any local user may send a signal or a message with descriptors to the daemon's connection; only the owner of
-  `org.freedesktop.login1` may start a flush, D092); the stop flush (`flush.rs`: `syncfs` on the mount, bounded waits, no new
+  `org.freedesktop.login1` may start a flush, D092); the stop flush (`service/flush.rs`: `syncfs` on the mount, bounded waits, no new
   path into staging or the store); the shutdown notification (`notify-send` argv: a count and the grace, nothing remote, T4);
   the test-only `pdmount fake logind` and `tests/scenarios/stubs/` staying out of shipped builds and runs.
 - M5 surfaces (M5.17, D102, D106): the control request `AttachBus` (T1 through the socket: the address is checked to be
@@ -105,7 +105,7 @@ for the first time, the release pipeline; SDK fork `pdmount-0.5` `70f10ff` on up
   (logout), its abstract name or `/tmp` socket path is free, and a bus another user listens on there would get the
   session JSON of the next token save and could answer the cache key read with a key of its choosing. Every connection
   to a kept address therefore checks the socket's peer uid (`SO_PEERCRED`, through zbus) against the daemon's, at the
-  attach and just before each helper or `notify-send` run; a bus that fails is dropped (`bus.rs` `connect`,
+  attach and just before each helper or `notify-send` run; a bus that fails is dropped (`session/bus.rs` `connect`,
   `attached_verified`, D102 amended). Left: the time between that check and the child's own connection: usually milliseconds, but 2.5–5 s when a
   timed-out token write is read back and retried, and up to 30 s with the keyring on the daemon's own bus (V-28).
   The helper's libdbus refuses a server whose GUID differs from the address's `guid=` (dbus-launch's addresses have
@@ -131,7 +131,7 @@ for the first time, the release pipeline; SDK fork `pdmount-0.5` `70f10ff` on up
   `PATH` directory, in `/`, the bus address and the attach's display in its environment); a bus that does not answer
   gets nothing (M6.5 V-6). The child's GDBus does not check `guid=`, so V-28's window applies to it. The store's
   `conflicts.notified_at` (schema 6) and the slow-download report (`pdmount_core::slow`: file names, debug log only)
-  carry no secret. Test-only: `pdmount fake notifications` and `notify_stub.rs` (built with `fake-backend` only).
+  carry no secret. Test-only: `pdmount fake notifications` and `notify/stub.rs` (built with `fake-backend` only).
 
 ## Dependencies
 

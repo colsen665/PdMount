@@ -1,4 +1,4 @@
-//! The pending marker (DESIGN.md §14.4, §14.5; D076).
+//! The pending marker (docs/design/14-cli-socket-operations.md §14.4, §14.5; D076).
 //!
 //! When a stop's grace runs out with changes left, the engine leaves
 //! `<root>/.pdmount/<device id>.pending` in its tree's root, written

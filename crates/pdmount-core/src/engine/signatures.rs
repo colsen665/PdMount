@@ -1,4 +1,4 @@
-//! Nodes whose signatures do not verify (DESIGN.md §6.3, D132 amended): the
+//! Nodes whose signatures do not verify (docs/design/06-read-path.md §6.3, D132 amended): the
 //! tree's record of them, the refusals, and `pdmount signatures list`,
 //! `accept` and `check`.
 
@@ -366,7 +366,7 @@ impl Engine {
 
     /// `pdmount signatures check [<path>]`: lists every folder under
     /// `path` (or the whole tree) from the server, one listing per
-    /// background turn as a refresh does (§9.4, D027), so every node in it
+    /// background turn as a refresh does (docs/design/09-sync-engine.md §9.4, D027), so every node in it
     /// is decoded and checked; the folders stay listed. A file's folder is
     /// listed for it. `progress` counts as it goes.
     pub async fn signatures_check(

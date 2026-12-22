@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# A5 (DESIGN.md §15.3): rename a `ro` directory from a second client and
+# A5 (docs/design/15-testing-strategy.md §15.3): rename a `ro` directory from a second client and
 # delete another directory with a rule: the rule follows the rename (list
 # shows the new path, active) and the deleted one shows orphaned. The changes
 # are made while unmounted, so they arrive from the stored event cursor at
-# the next mount (§9.1; E1 covers changes while mounted). Second client: the
+# the next mount (docs/design/09-sync-engine.md §9.1; E1 covers changes while mounted). Second client: the
 # fake's own CLI (BACKEND=fake only).
 source "$(dirname "$0")/lib.sh"
 source "$(dirname "$0")/access-lib.sh"

@@ -1,4 +1,4 @@
-//! Pacing of speculative API work (DESIGN.md §5.3, D027).
+//! Pacing of speculative API work (docs/design/05-low-latency.md §5.3, D027).
 //!
 //! Prefetch and revalidation are guesses; they must never delay what a user
 //! is waiting for. Proton rate-limits bursts (HTTP 429), and the SDK retries

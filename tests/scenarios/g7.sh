@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G7 (DESIGN.md §15.3): the round trip after G3-G5. A repository with
+# G7 (docs/design/15-testing-strategy.md §15.3): the round trip after G3-G5. A repository with
 # commits, renames, mode changes and branch switches is verified from a
 # fresh state: fsck, status and HEAD match. Runs the fresh cycle in every
 # VERIFY_MODE.

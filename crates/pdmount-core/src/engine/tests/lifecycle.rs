@@ -1,7 +1,7 @@
 //! Background work that must end or go on (D120): the refresh task of a
 //! tree that is gone or stopped, and the event sync under a steady load.
 
-use super::*;
+use super::support::*;
 use pdmount_backend::fake::{FakeRole, NetProfile};
 
 /// A refresh of a tree whose root was revoked ends, instead of listing it

@@ -1,4 +1,4 @@
--- Schema version 1 (DESIGN.md §13.2). Columns used only from M2 on get defaults so that
+-- Schema version 1 (docs/design/13-storage.md §13.2). Columns used only from M2 on get defaults so that
 -- M1 can write the subset it knows without a later migration.
 
 CREATE TABLE meta (

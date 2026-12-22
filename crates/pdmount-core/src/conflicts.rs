@@ -1,4 +1,4 @@
-//! Conflict naming (DESIGN.md §10.7) and the conflict registry (§10.8).
+//! Conflict naming (docs/design/10-multi-device-conflicts.md §10.7) and the conflict registry (docs/design/10-multi-device-conflicts.md §10.8).
 //!
 //! [`conflict_name`] is a pure function from the original name, the device
 //! that owns the copied content, a time and a collision attempt to the name
@@ -123,7 +123,7 @@ fn sanitize_device(device: &str) -> String {
     }
 }
 
-/// What kind of conflict was found (§10.1–§10.6).
+/// What kind of conflict was found (docs/design/10-multi-device-conflicts.md §10.1–§10.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConflictKind {
     EditEdit,
@@ -267,7 +267,7 @@ pub struct Conflict {
     pub notified_at: Option<i64>,
 }
 
-/// How `conflicts resolve` settles a conflict (§10.8).
+/// How `conflicts resolve` settles a conflict (docs/design/10-multi-device-conflicts.md §10.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Resolution {
@@ -306,7 +306,7 @@ pub struct ConflictView {
     pub detail: Option<String>,
 }
 
-/// A conflict that was just registered, for the notification hook (§10.8).
+/// A conflict that was just registered, for the notification hook (docs/design/10-multi-device-conflicts.md §10.8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictNotice {
     pub id: i64,

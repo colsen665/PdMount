@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# X3 (DESIGN.md §15.3, D075): no flush wait with an empty queue, nor while
+# X3 (docs/design/15-testing-strategy.md §15.3, D075): no flush wait with an empty queue, nor while
 # offline; what was queued offline uploads at the next mount. Fake.
 source "$(dirname "$0")/lib.sh"
 [[ $BACKEND == fake ]] || { echo "x3 needs the fake's fault rules; skipped for BACKEND=$BACKEND"; exit 0; }

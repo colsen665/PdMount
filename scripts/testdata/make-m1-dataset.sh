@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Generates the M1 exit-check dataset (DESIGN.md §16, scenarios R6 and G6 in §15.3).
+# Generates the M1 exit-check dataset (docs/design/16-milestones.md §16, scenarios R6 and G6 in docs/design/15-testing-strategy.md §15.3).
 #
 # The output is deterministic: running the script twice, as any user, gives the same
 # bytes for every file in src/ and big/ and the same commit hashes in r.git. The user

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Queue tooling and `sync` through the CLI on a mount (DESIGN.md §8.2, §5.6,
+# Queue tooling and `sync` through the CLI on a mount (docs/design/08-namespace-operations.md §8.2, docs/design/05-low-latency.md §5.6,
 # D061): list, park, sync, retry, drop.
 source "$(dirname "$0")/lib.sh"
 # `queue drop --all` and a mount-wide `sync` reach beyond pdmount-test (D028).

@@ -1,4 +1,4 @@
-//! Control socket (DESIGN.md §14.3): JSON lines over a Unix socket, one
+//! Control socket (docs/design/14-cli-socket-operations.md §14.3): JSON lines over a Unix socket, one
 //! request and one response per connection. The socket is mode 0600 and the
 //! peer's uid is checked.
 
@@ -47,7 +47,7 @@ pub enum Request {
     AttachBus {
         address: String,
         #[serde(default)]
-        display: crate::bus::Display,
+        display: crate::session::bus::Display,
     },
     /// Upload everything pending, then answer (`unmount --wait`).
     Drain {
@@ -63,7 +63,7 @@ pub enum Request {
         mountpoint: PathBuf,
         read_only: bool,
     },
-    /// Access rules (DESIGN.md §11.5); paths are relative to the mount root.
+    /// Access rules (docs/design/11-access-control.md §11.5); paths are relative to the mount root.
     AccessSet {
         path: String,
         mode: pdmount_core::config::AccessMode,
@@ -77,7 +77,7 @@ pub enum Request {
     AccessEffective {
         path: String,
     },
-    /// Conflicts (DESIGN.md §10.8). `path` is relative to the mount root;
+    /// Conflicts (docs/design/10-multi-device-conflicts.md §10.8). `path` is relative to the mount root;
     /// `target` is a conflict id (all digits) or such a path.
     ConflictsList {
         path: Option<String>,
@@ -90,7 +90,7 @@ pub enum Request {
         target: String,
         choice: pdmount_core::conflicts::Resolution,
     },
-    /// Pins (DESIGN.md §5.3); paths are relative to the mount root.
+    /// Pins (docs/design/05-low-latency.md §5.3); paths are relative to the mount root.
     PinSet {
         path: String,
     },
@@ -98,7 +98,7 @@ pub enum Request {
         path: String,
     },
     PinList,
-    /// The journal (DESIGN.md §8.2, D061).
+    /// The journal (docs/design/08-namespace-operations.md §8.2, D061).
     QueueList {
         target: QueueTarget,
     },
@@ -113,12 +113,12 @@ pub enum Request {
         target: QueueTarget,
         yes: bool,
     },
-    /// Remote barrier (§5.6); `path` is relative to the mount root.
+    /// Remote barrier (docs/design/05-low-latency.md §5.6); `path` is relative to the mount root.
     Sync {
         path: Option<String>,
         timeout_secs: u64,
     },
-    /// The block cache (DESIGN.md §14.2).
+    /// The block cache (docs/design/14-cli-socket-operations.md §14.2).
     CacheStats,
     CacheGc {
         target: Option<u64>,
@@ -340,9 +340,9 @@ pub struct AttachReply {
     /// The bus each service now uses (D102 amended); absent from older
     /// daemons.
     #[serde(default)]
-    pub keyring: Option<crate::bus::Choice>,
+    pub keyring: Option<crate::session::bus::Choice>,
     #[serde(default)]
-    pub notifications: Option<crate::bus::Choice>,
+    pub notifications: Option<crate::session::bus::Choice>,
     /// The display variables set on the daemon's own bus (D102 amended);
     /// empty when none were, and from older daemons.
     #[serde(default)]
@@ -494,7 +494,7 @@ pub struct StatsReply {
     pub latency: Vec<LatencyReply>,
 }
 
-/// One latency histogram, in µs (DESIGN.md §5.8).
+/// One latency histogram, in µs (docs/design/05-low-latency.md §5.8).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LatencyReply {
     pub name: String,
@@ -987,7 +987,7 @@ mod tests {
             old,
             Request::AttachBus {
                 address: "unix:path=/run/user/1/bus".into(),
-                display: crate::bus::Display::new(),
+                display: crate::session::bus::Display::new(),
             }
         );
         let new = serde_json::to_value(Request::AttachBus {

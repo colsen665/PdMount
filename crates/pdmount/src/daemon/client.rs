@@ -120,9 +120,9 @@ pub async fn login_via_daemon(
         );
         return Ok(Some(ExitCode::SUCCESS));
     }
-    println!("{}", session::THIRD_PARTY_NOTICE);
-    session::present_link(&reply.url, &reply.code, browser);
-    let deadline = Instant::now() + crate::auth::SIGN_IN_TIME + Duration::from_secs(60);
+    println!("{}", proton::THIRD_PARTY_NOTICE);
+    proton::present_link(&reply.url, &reply.code, browser);
+    let deadline = Instant::now() + crate::session::auth::SIGN_IN_TIME + Duration::from_secs(60);
     loop {
         tokio::time::sleep(LOGIN_POLL).await;
         let Some(status) =
@@ -158,7 +158,7 @@ pub(super) fn already_signed_in(profile: &str, account: &str) -> String {
     }
 }
 
-/// `unmount --force` (§14.4): lazy unmount, stop the daemon (TERM, then
+/// `unmount --force` (docs/design/14-cli-socket-operations.md §14.4): lazy unmount, stop the daemon (TERM, then
 /// KILL), and abort the FUSE connection if it is still there. Never needs
 /// a reboot.
 pub(super) async fn force_unmount(

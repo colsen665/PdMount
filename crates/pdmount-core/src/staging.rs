@@ -1,4 +1,4 @@
-//! Staging files: the local working copy of changed files (DESIGN.md §7.1,
+//! Staging files: the local working copy of changed files (docs/design/07-write-path.md §7.1,
 //! §7.2).
 //!
 //! Each staged inode has `staging/<ino>`, a sparse file whose length is the
@@ -16,7 +16,9 @@
 //! The sidecar is replaced before a write that depends on it is
 //! acknowledged, so a killed daemon finds staging data and bookkeeping in
 //! agreement. Both live in the page cache until `sync`, which flushes the
-//! sidecar before the data.
+//! sidecar before the data. A staging made from the drive revision of a
+//! file with no remote node can record, durably and after its data, that
+//! it holds all of that revision ([`Complete`], D151).
 //!
 //! Staging files are opened on demand: an [`FdCache`] keeps the recently
 //! used descriptors, so the number of staged files is not bounded by the
@@ -148,11 +150,35 @@ pub struct Base {
 struct Sidecar {
     version: u32,
     /// Revision the local edits derive from: the precondition of the next
-    /// upload (§7.4). `None` for files not uploaded yet.
+    /// upload (docs/design/07-write-path.md §7.4). `None` for files not uploaded yet.
     base_rev: Option<RevisionId>,
     base: Option<Base>,
     /// Grid blocks of the base already copied into the staging file.
     materialized: BTreeSet<u64>,
+    /// The staging holds all of this revision, made for a file with no
+    /// remote node whose content it is (a file kept by the conflict rule,
+    /// D151), and was on disk before this was written: see [`Complete`].
+    /// Absent from sidecars written before (read as not complete).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    complete: Option<Complete>,
+}
+
+/// A staging made from a drive revision that holds all of it, synced to
+/// disk before the sidecar that says so (D151, review round 3). The start
+/// keeps such a staging of a file whose row still names `rev` at
+/// `content_gen`, at whatever size later writes gave it (review round 4),
+/// and drops one without it: its data may never have reached the disk.
+/// Once it is written the file is staged and its row stored so (review
+/// round 4); a row still naming `rev` is one not committed before a stop.
+/// Never cleared: a write to the staging comes after the revision's
+/// content, so the data is that revision or newer; a write stores the
+/// file's row as staged in the same call, and a later generation in a row
+/// stops matching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Complete {
+    pub rev: RevisionId,
+    /// The file's content generation when it was recorded.
+    pub content_gen: u64,
 }
 
 impl Default for Sidecar {
@@ -163,13 +189,17 @@ impl Default for Sidecar {
             base_rev: None,
             base: None,
             materialized: BTreeSet::new(),
+            complete: None,
         }
     }
 }
 
 impl Sidecar {
     fn is_default(&self) -> bool {
-        self.base_rev.is_none() && self.base.is_none() && self.materialized.is_empty()
+        self.base_rev.is_none()
+            && self.base.is_none()
+            && self.materialized.is_empty()
+            && self.complete.is_none()
     }
 }
 
@@ -181,7 +211,7 @@ pub enum Piece {
 }
 
 /// The revisions staged files still read from the block cache, which the
-/// cache must not evict (§6.2). A [`Staged`] holds its entry while it has a
+/// cache must not evict (docs/design/06-read-path.md §6.2). A [`Staged`] holds its entry while it has a
 /// base, however it ends: every way out of the staged map drops the entry.
 #[derive(Debug, Clone, Default)]
 pub struct Protections(Arc<parking_lot::Mutex<HashMap<(LinkId, RevisionId), u32>>>);
@@ -267,6 +297,12 @@ impl StagingDir {
         self.files.len()
     }
 
+    /// Puts the directory's entries on disk: a staging file or sidecar
+    /// created or renamed since is found after a power loss. Blocks.
+    pub fn sync_dir(&self) -> io::Result<()> {
+        std::fs::File::open(&self.dir)?.sync_all()
+    }
+
     pub fn data_path(&self, ino: Ino) -> PathBuf {
         self.dir.join(ino.to_string())
     }
@@ -315,6 +351,7 @@ impl StagingDir {
         size: u64,
     ) -> io::Result<Staged> {
         let base = base.filter(|b| b.size > 0);
+        let entries_unsynced = base.is_some() && base_rev.is_none();
         let mut staged = Staged {
             ino,
             dir: self.clone(),
@@ -328,6 +365,7 @@ impl StagingDir {
             size,
             sidecar_on_disk: false,
             sidecar_synced: false,
+            entries_unsynced,
         };
         if staged.sidecar.is_default() {
             // One left from earlier staging whose removal is still queued
@@ -383,6 +421,7 @@ impl StagingDir {
             sidecar_on_disk,
             // Not known: the next `sync` flushes it.
             sidecar_synced: false,
+            entries_unsynced: false,
         };
         // A truncate that cut the file but crashed before its sidecar save
         // ([`Staged::truncate`]): the file is the truth, finish the cut.
@@ -428,6 +467,13 @@ pub struct Staged {
     sidecar_on_disk: bool,
     /// The sidecar on disk was flushed since its last save.
     sidecar_synced: bool,
+    /// Created for a file with no remote node from a drive revision (a
+    /// file kept by the conflict rule, D151), and the directory not synced
+    /// since: its row no longer names the revision once it is written, so
+    /// a lost entry would leave it empty, not reading the revision. The
+    /// next [`Staged::sync`] or [`Staged::mark_complete`] puts the entries
+    /// on disk.
+    entries_unsynced: bool,
 }
 
 impl Staged {
@@ -453,7 +499,7 @@ impl Staged {
     }
 
     /// Changes the upload precondition (after an upload, or when a new file
-    /// takes over an existing node, §7.6).
+    /// takes over an existing node, docs/design/07-write-path.md §7.6).
     pub fn set_base_rev(&mut self, rev: Option<RevisionId>) -> io::Result<()> {
         if self.sidecar.base_rev != rev {
             self.sidecar.base_rev = rev;
@@ -649,6 +695,34 @@ impl Staged {
         self.sidecar.base.is_none()
     }
 
+    /// What [`Staged::mark_complete`] recorded, if anything.
+    pub fn complete(&self) -> Option<&Complete> {
+        self.sidecar.complete.as_ref()
+    }
+
+    /// Records that the staging holds all of `complete.rev` (fully
+    /// materialized), durably and only once its data is on disk: the data
+    /// is synced, then the sidecar saying so is written to a temporary
+    /// file, synced, renamed over the old one, and the directory synced,
+    /// which also puts the staging file's own entry on disk
+    /// ([`Staged::entries_unsynced`]). Nothing when it says so already.
+    /// On an error [`Staged::complete`] stays as it was, so the next call
+    /// tries again (D151, review round 4). Blocks.
+    pub fn mark_complete(&mut self, complete: Complete) -> io::Result<()> {
+        debug_assert!(self.fully_materialized());
+        if self.sidecar.complete.as_ref() == Some(&complete) {
+            return Ok(());
+        }
+        self.file()?.sync_data()?;
+        let previous = self.sidecar.complete.replace(complete);
+        if let Err(error) = self.write_sidecar(true).and_then(|()| self.dir.sync_dir()) {
+            self.sidecar.complete = previous;
+            return Err(error);
+        }
+        (self.sidecar_synced, self.entries_unsynced) = (true, false);
+        Ok(())
+    }
+
     /// Copies the staging file to its snapshot path (a reflink on btrfs and
     /// XFS, through `copy_file_range`). Only valid when fully materialized.
     pub fn snapshot(&self) -> io::Result<PathBuf> {
@@ -659,17 +733,23 @@ impl Staged {
         Ok(path)
     }
 
-    /// `fdatasync` of sidecar and data (fsync, §5.6): the sidecar first, if
+    /// `fdatasync` of sidecar and data (fsync, docs/design/05-low-latency.md §5.6): the sidecar first, if
     /// it changed since its last flush, so durable data never comes with a
     /// lost sidecar that held its base. The descriptor may have been
     /// reopened since the writes: fsync flushes the inode, through
-    /// whichever descriptor.
+    /// whichever descriptor. The first one of a kept file's staging also
+    /// puts the directory's entries on disk ([`Staged::entries_unsynced`]).
     pub fn sync(&mut self) -> io::Result<()> {
         if self.sidecar_on_disk && !self.sidecar_synced {
             File::open(self.dir.sidecar_path(self.ino))?.sync_data()?;
             self.sidecar_synced = true;
         }
-        self.file()?.sync_data()
+        self.file()?.sync_data()?;
+        if self.entries_unsynced {
+            self.dir.sync_dir()?;
+            self.entries_unsynced = false;
+        }
+        Ok(())
     }
 
     /// Replaces the sidecar. A file that never had one gets none while it
@@ -678,6 +758,14 @@ impl Staged {
         if !self.sidecar_on_disk && self.sidecar.is_default() {
             return Ok(());
         }
+        self.write_sidecar(false)
+    }
+
+    /// Writes the sidecar to a temporary file and renames it over the
+    /// sidecar; `synced`: the temporary file is synced before the rename,
+    /// so the renamed sidecar never comes without its content (the
+    /// directory is the caller's).
+    fn write_sidecar(&mut self, synced: bool) -> io::Result<()> {
         let path = self.dir.sidecar_path(self.ino);
         let tmp = path.with_extension("state.tmp");
         let json = serde_json::to_vec(&self.sidecar).map_err(io::Error::other)?;
@@ -688,9 +776,12 @@ impl Staged {
             .mode(0o600)
             .open(&tmp)?;
         file.write_all(&json)?;
+        if synced {
+            file.sync_data()?;
+        }
         drop(file);
         std::fs::rename(&tmp, &path)?;
-        (self.sidecar_on_disk, self.sidecar_synced) = (true, false);
+        (self.sidecar_on_disk, self.sidecar_synced) = (true, synced);
         Ok(())
     }
 }
@@ -1004,6 +1095,71 @@ mod tests {
                 offset: GRID,
                 len: 10
             }]
+        );
+    }
+
+    /// D151 review round 3: the record of a complete staging is read back
+    /// after a reopen and survives later writes; a sidecar written before
+    /// it existed (no field) reads as not complete.
+    #[test]
+    fn a_complete_record_survives_reopening() {
+        let (_temp, staging) = dir();
+        let mut staged = staging.create(7, None, Some(base(4)), 4).expect("create");
+        staged
+            .materialize(0, &base(4), b"abcd")
+            .expect("materialize");
+        let complete = Complete {
+            rev: RevisionId::new("r"),
+            content_gen: 2,
+        };
+        staged.mark_complete(complete.clone()).expect("mark");
+        assert_eq!(staged.complete(), Some(&complete));
+        assert!(!staging.sidecar_path(7).with_extension("state.tmp").exists());
+        drop(staged);
+        let mut staged = staging.reopen(7).expect("reopen");
+        assert_eq!(staged.complete(), Some(&complete));
+        staged.write(0, b"AB").expect("write");
+        drop(staged);
+        assert_eq!(
+            staging.reopen(7).expect("reopen").complete(),
+            Some(&complete)
+        );
+
+        // As the sidecar of a kept file's staging was written before.
+        std::fs::write(
+            staging.sidecar_path(7),
+            br#"{"version":1,"base_rev":null,"base":null,"materialized":[]}"#,
+        )
+        .expect("old sidecar");
+        assert_eq!(staging.reopen(7).expect("reopen").complete(), None);
+    }
+
+    /// D151 review round 4: a record that fails to reach the disk is not
+    /// taken as made: [`Staged::complete`] stays empty, and the next call
+    /// writes it.
+    #[test]
+    fn a_failed_complete_record_is_tried_again() {
+        let (_temp, staging) = dir();
+        let mut staged = staging.create(7, None, Some(base(4)), 4).expect("create");
+        staged
+            .materialize(0, &base(4), b"abcd")
+            .expect("materialize");
+        let complete = Complete {
+            rev: RevisionId::new("r"),
+            content_gen: 2,
+        };
+        // The temporary sidecar cannot be written.
+        let tmp = staging.sidecar_path(7).with_extension("state.tmp");
+        std::fs::create_dir(&tmp).expect("obstacle");
+        assert!(staged.mark_complete(complete.clone()).is_err());
+        assert_eq!(staged.complete(), None, "not recorded");
+        std::fs::remove_dir(&tmp).expect("obstacle gone");
+        staged.mark_complete(complete.clone()).expect("mark");
+        assert_eq!(staged.complete(), Some(&complete));
+        drop(staged);
+        assert_eq!(
+            staging.reopen(7).expect("reopen").complete(),
+            Some(&complete)
         );
     }
 }

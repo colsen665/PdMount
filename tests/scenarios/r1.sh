@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# R1 (DESIGN.md §15.3): `rsync -a` a mixed tree into the mount. Afterwards
+# R1 (docs/design/15-testing-strategy.md §15.3): `rsync -a` a mixed tree into the mount. Afterwards
 # rsync finds nothing to do, by mtime and size and by checksum. In fresh
 # mode this checks that size and mtime come back right from the backend.
 source "$(dirname "$0")/lib.sh"

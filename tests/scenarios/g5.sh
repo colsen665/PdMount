@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G5 (DESIGN.md §15.3): switch between divergent branches (mass rewrite,
+# G5 (docs/design/15-testing-strategy.md §15.3): switch between divergent branches (mass rewrite,
 # deletions, mode flips); `git status` stays clean and modes are kept.
 source "$(dirname "$0")/lib.sh"
 prepare_mount
