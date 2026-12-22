@@ -11,8 +11,8 @@ proton-sdk-rs2   = { git = "https://github.com/colsen665/proton-sdk-rs2", rev = 
 
 **State (M6.0.4, D099):** the patches are rebased onto upstream 0.5.1, with P19 added on top (M6.0.1, pin `70f10ff`),
 and P16 and P13 amended for M6.0.3 V-2 and V-3 (M6.0.4.2, M6.0.4.3), then the parity patches P20–P28 and the amended
-P2, P3, P4 and P19 (M6.0.4.5–M6.0.4.16), then P29 and P19 amended again (M6.0.7), then P30 (M6.0.11), then P16 amended again (M7.0.2), then P27 amended (M7.0.4a), then P2 and P27 amended again (M7.0.5, M7.0.6a; merged locally into `pdmount-0.5` at `41fd9a0`, not pushed, not pinned), then P2 and P27 amended a third time (M7.0.7a; `95635fb` and `b255955`, merged into the local `pdmount-0.5`, now at `488b96d`, not pushed, not pinned). PdMount pins
-`pdmount-0.5` at `5cc72a7` (tag `pin/5cc72a7`). The `0.5/*`
+P2, P3, P4 and P19 (M6.0.4.5–M6.0.4.16), then P29 and P19 amended again (M6.0.7), then P30 (M6.0.11), then P16 amended again (M7.0.2), then P27 amended (M7.0.4a), then P2 and P27 amended again (M7.0.5, M7.0.6a), then P2 and P27 amended a third time (M7.0.7a). PdMount pins
+`pdmount-0.5` at `488b96d` (tag `pin/488b96d`). The `0.5/*`
 branches, `pdmount-0.5`, `base/0.5.1` and the pin tags are on GitHub.
 
 ## Fork repository
@@ -102,7 +102,7 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Problem:** the downloaded block's SHA-256 is computed (`sdk/node/download.rs:245-246`) and discarded.
   `CompletedDownloadManifestVerificationException` is defined but never raised.
 - **Fix:** compare each block's digest with `BlockDto.hash_digest`, and verify the manifest signature over the concatenated hashes as
-  `RevisionReader.cs:365-388` does (`Cryptography/Implementation/RevisionCryptography.cs:186-229`). Raise typed
+  `RevisionReader.cs:365-388` does (`Cryptography/Implementation/RevisionCryptography.cs:192-235`). Raise typed
   integrity errors. The manifest check covers the full-download path only; block-map reads get it from P17.
 - **0.5.1:** still needed; rebased without conflict.
 - **Amended 2026-11-19 (parity R6, Medium; M6.0.4.12):** a second commit on the branch.
@@ -110,7 +110,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   - *Problem:* a block whose expired target (404) the refresh did not find in the revision's block listing, or whose
     fresh target answered 404 too, failed with the raw 404, which a caller cannot tell from any other missing resource;
     C#'s `BlockDownloader` raises `DataIntegrityException("File contents are incomplete")`
-    (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Download/BlockDownloader.cs:39-61`). A hash mismatch failed at once, while
+    (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Download/BlockDownloader.cs:40-63`). A hash mismatch failed at once, while
     the JS SDK retries any failed block once for bit flips (`cs/client/js/src/internal/download/fileDownloader.ts:331-349`).
   - *Fix:* both cases of a block still missing after the refresh fail with `DataIntegrityException` ("File contents are
     incomplete: block #n …", with the 404 in the message). A hash mismatch is fetched once more, with a warning; a
@@ -222,9 +222,9 @@ patch's **0.5.1** line says what the rebase found and changed.
     discarded the whole XAttr, and the revision then took the encrypted storage size as its claimed size, without block
     sizes or digest: PdMount showed the encrypted size and reads ended in EIO. Block sizes a Windows client wrote unsorted
     before 2025 were taken as written. The official SDKs decode each field on its own (JS
-    `cs/client/js/src/internal/nodes/extendedAttributes.ts:146-220`; C# `CommonExtendedAttributes.cs:11-12` with
+    `cs/client/js/src/internal/nodes/extendedAttributes.ts:215-289`; C# `CommonExtendedAttributes.cs:11-12` with
     `Iso8601DateTimeOffsetResultJsonConverter.cs`), and JS sorts the block sizes of revisions created before
-    2025-01-01 in descending order (`:212-218`).
+    2025-01-01 in descending order (`:281-287`).
   - *Fix:* `ClaimedRevisionAttributes::parse` reads the decrypted JSON and each `Common` field on its own: `Size` (a
     non-negative integer), `ModificationTime` (RFC 3339, else ISO 8601 without an offset as UTC, with a space, or a date
     alone), `BlockSizes` (positive 32-bit integers; empty is none), `Digests.SHA1` (hex or base64). An invalid field is
@@ -321,7 +321,7 @@ patch's **0.5.1** line says what the rebase found and changed.
 - **Problem:** the only way to read a node past the entity cache, which revision commits and other devices' changes leave
   stale (docs/design/02-background-findings.md F14), is `get_node_uncached`: one `get_details` request per node. An event-following client refetches
   every node an event names, so it sends one request per node where the official SDKs send one per batch (C#: 50 links,
-  `cs/client/cs/src/Proton.Drive.Sdk/Nodes/NodeProvider.cs:18`; JS: up to 100, `cs/client/js/src/internal/nodes/apiService.ts:32`).
+  `cs/client/cs/src/Proton.Drive.Sdk/Nodes/NodeProvider.cs:19`; JS: up to 100, `cs/client/js/src/internal/nodes/apiService.ts:32`).
   `enumerate_nodes` answers from the cache and runs 8 single-node requests at once; `NodeBatchLoader` needs the parent
   folder key up front and leaves stale cache entries.
 - **Fix:** `ProtonDriveClient::get_nodes_uncached(volume_id, link_ids)`: evicts the links' cache entries, sends one
@@ -561,9 +561,9 @@ patch's **0.5.1** line says what the rebase found and changed.
   uploaded and committed; after the commit PdMount seeds the block cache from the plaintext snapshot (docs/design/07-write-path.md §7.4 step 8),
   so only another device's read found it. Both official SDKs check every block before upload and encrypt it once more on
   a failure: C# decrypts a prefix with the session key from the verification endpoint and compares it with the plaintext
-  prefix (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/RevisionCryptography.cs:241-267`,
+  prefix (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/RevisionCryptography.cs:247-273`,
   `Nodes/Upload/VerifiedBlockEncryption.cs:110-122`); JS decrypts the whole block "to try to detect bitflips / bad
-  hardware" (`cs/client/js/src/internal/upload/cryptoService.ts:203-231`, `streamUploader.ts:76`, `:315-353`).
+  hardware" (`cs/client/js/src/internal/upload/cryptoService.ts:203-231`, `streamUploader.ts:76`, `:320-364`).
 - **Fix:** `verify_block(encrypted_data, plain_data)` decrypts the whole block with the verification session key and
   compares it with the plaintext, then computes the token as before. Whole block rather than C#'s prefix: the blocks this
   SDK writes are SEIPDv1 (the content key of a new file is a v4 AES-256 key) unless the file's content key is a v6 one,
@@ -593,8 +593,8 @@ patch's **0.5.1** line says what the rebase found and changed.
   object of a few bytes. The official SDKs create and commit a file or revision under 128 KiB (with its thumbnails, × 1.1
   for encryption) in one request to `v2/volumes/{volumeID}/files/small` or `…/files/{linkID}/revisions/small`, behind the
   feature flag `DriveSmallFileUpload` (`cs/client/cs/src/Proton.Drive.Sdk/Nodes/Upload/RevisionUploadBackendFactory.cs:11-12`,
-  `:109-123`; `Api/Files/SmallRevisionUploadBackend.cs`; `Api/Files/FilesApiClient.cs:118-205`; JS
-  `cs/client/js/src/internal/upload/index.ts:13`, `:40-47`, `smallFileUploader.ts`, `apiService.ts:342-488`).
+  `:109-123`; `Api/Files/SmallRevisionUploadBackend.cs`; `Api/Files/FilesApiClient.cs:119-206`; JS
+  `cs/client/js/src/internal/upload/index.ts:14`, `:41-48`, `smallFileUploader.ts`, `apiService.ts:342-488`).
 - **The feature flag:** neither official SDK reads it from the server. Both take a `FeatureFlagProvider` from the
   application (C# `IFeatureFlagProvider`, default `AlwaysDisabledFeatureFlagProvider`; JS `featureFlagProvider`, default
   `NullFeatureFlagProvider`); the web apps fill it from their own flag service, which is not in the official SDK code.
@@ -732,7 +732,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   (`:53-75`).
 - **Fix:** the decryption takes the `Share` from its caller and sends no request. `get_share` builds it from its one
   response; the My Files and Photos roots from their v2 response, which C# decrypts without another request
-  (`Nodes/NodeOperations.cs:369-382`, `Nodes/PhotosNodeOperations.cs:26-39`); root = the response's link on its volume,
+  (`Nodes/NodeOperations.cs:352-365`, `Nodes/PhotosNodeOperations.cs:27-40`); root = the response's link on its volume,
   type `Main` or `Photos`. The public
   `ShareCrypto::decrypt_share`, which is given neither root nor type, keeps its signature and fetches the share once
   before decrypting instead of after.
@@ -792,7 +792,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   had counts as verified; `ContentKeySignature` is never checked (`sdk/node/crypto.rs:286-308`). A failed check of a
   file's or a folder's extended attributes is only logged (U8, see the amendment below). The official SDKs keep each
   failure on the node (C# `Cryptography/Implementation/LinkDecryption.cs:14-130`, `NodeCryptography.cs:15-88`,
-  `:227-245`; JS `nodes/cryptoService.ts:96-150`).
+  `:212-230`; JS `nodes/cryptoService.ts:96-150`).
 - **Fix:** as C#: the name is checked against its own author, the passphrase against the node's; for an anonymous node
   both against the parent's key (none for a root); the hash key and the content key against the node key and the node
   author's keys; `ContentKeySignature` is verified over the content key (missing or foreign: a failure); a named author
@@ -837,8 +837,8 @@ patch's **0.5.1** line says what the rebase found and changed.
     node's extended attributes were not checked at all. C# now takes the content author from the check of the revision's
     extended attributes against the revision's signer, and the claimed signer when there are none; the content key's
     check goes into the key author, and so does a folder's extended attributes' signature, after its hash key's
-    (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/NodeCryptography.cs:15-45`, `:47-88`, `:225-256`;
-    `ExtendedAttributesDecryption.cs:11-64`). JS does the same (`cs/client/js/src/internal/nodes/cryptoService.ts:171-215`,
+    (`cs/client/cs/src/Proton.Drive.Sdk/Cryptography/Implementation/NodeCryptography.cs:15-45`, `:47-88`, `:210-243`;
+    `ExtendedAttributesDecryption.cs:12-65`). JS does the same (`cs/client/js/src/internal/nodes/cryptoService.ts:171-215`,
     `:239-283`, `:581-635`).
   - *Fix:* `ClaimedRevisionAttributes::decrypt_active` checks the active revision's extended attributes against the
     revision's signer, or the node key for an anonymous revision, and gives the content author; the claimed values are
@@ -850,8 +850,8 @@ patch's **0.5.1** line says what the rebase found and changed.
     extended attributes (`cs/client/cs/src/Proton.Drive.Sdk/Account/AccountKeyProvider.cs:110-131`); the fork follows
     JS (`cryptoService.ts:599-607`): nothing to check, nothing fetched. The result is the same.
   - *Decrypt failure:* extended attributes that do not decrypt stay absent and logged (P4). Both official SDKs then
-    report the file's content author as failed (C# `ExtendedAttributesDecryption.cs:48-56`, JS `cryptoService.ts:625-633`)
-    and keep a folder's out of the key author (C# `NodeCryptography.cs:31-36`, `:252-256`; JS `:211-214`); the fork does
+    report the file's content author as failed (C# `ExtendedAttributesDecryption.cs:49-57`, JS `cryptoService.ts:625-633`)
+    and keep a folder's out of the key author (C# `NodeCryptography.cs:31-36`, `:237-243`; JS `:211-214`); the fork does
     the same, with the message "it does not decrypt".
   - *Behaviour change:* a file whose content key signature fails now has `author` degraded instead of
     `content_author`; a file whose revision's extended attributes fail to verify or to decrypt has `content_author`
@@ -1073,7 +1073,7 @@ patch's **0.5.1** line says what the rebase found and changed.
   hashes of pages read one by one, with the keys `get_block_map` uses. `listed_block_sizes(revision, dto)` reads the
   sizes as `get_block_map` does (the answer's XAttr, else the revision listing), now shared with it. `get_block_map`
   does not change.
-- **Official clients:** the JS SDK lists in pages of 20 (`cs/client/js/src/internal/download/apiService.ts:7`,
+- **Official clients:** the JS SDK lists in pages of 20 (`cs/client/js/src/internal/download/apiService.ts:8`,
   `iterateRevisionBlocks`, which pages until an empty page) and, for seeking, lists one block at its index
   (`getRevisionBlockToken`, `PageSize=1`) with offsets from the claimed block sizes (`fileDownloader.ts`
   `getSeekableStream`, `blockIndex.ts` `getBlockIndex`); C# lists pages of 10 (`RevisionReader.cs` `GetBlocksAsync`) and
@@ -1170,10 +1170,10 @@ P27's real-account check against it found no unverified node. Pushed on 2026-12-
 PdMount pins (M7.0.4b reads the amended authors).
 M7.0.5 and M7.0.6a (2026-12-15): P2's amendment `dbad49d` merged with `--no-ff` on `5cc72a7` (`420f613`), then P27's
 amendment `20b7ba7` (`41fd9a0`), both without a conflict. `cargo test -p proton-drive-sdk -p proton-sdk-rs2` passes on
-the tip (365 tests, 1 ignored). Not pushed; PdMount builds against it through a local override until the pin moves.
+the tip (365 tests, 1 ignored). Pushed with M7.0.7a's.
 M7.0.7a (2026-12-15): P2's review fix `95635fb` merged with `--no-ff` on `41fd9a0` (`c48890d`), then P27's `b255955`
-(`488b96d`), first on a trial branch, then as `pdmount-0.5`. Tip `488b96d` (378 tests, 1 ignored). Not pushed; PdMount
-still pins `5cc72a7` and builds against `488b96d` through a local override (`docs/agent-brief.md`).
+(`488b96d`), first on a trial branch, then as `pdmount-0.5`. Tip `488b96d` (378 tests, 1 ignored). Pushed on
+2026-12-22 with tag `pin/488b96d`, which PdMount pins.
 
 On 0.4 (history): `pdmount` = `base/0.4.0` + the branches without the prefix, merged with `--no-ff`. It also contains
 `8c7ff8b`, the test-only fix above. Checks on 2026-10-19: 236 SDK tests pass (baseline 150), pdcli builds and its tests
