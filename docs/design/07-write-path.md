@@ -170,7 +170,9 @@ Locally, the rename is always atomic: one in-RAM swap plus one store transaction
   within them walks nothing), every file below a folder a rename makes local-only (review round 3), the rows of each
   applied tree change, and at every start all such files. A rename walks each subtree once, from the topmost of the
   folders it reclassified (review round 4).
-  One file at a time: the block list in a background turn (D027), the blocks at prefetch priority. Until it ends the
+  One file at a time: every metadata request in background turns, one page of the block listing per turn, and the
+  blocks at prefetch priority without one, each block located again in a turn first when its storage URL is too old
+  (D027, D155; 05-low-latency.md §5.3, as pins). Until it ends the
   file reads the revision; a failed fetch is tried again after the journal's backoff once the drive is reachable; a
   revision refused with `NotFound` (trash emptied) is lost: a warning, the file keeps its size and its reads fail, never
   empty. The rename never waits for the fetch.

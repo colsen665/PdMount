@@ -1,5 +1,5 @@
 # D115 — Photos' stored thumbnails: only Proton's 512 px WebP, as PNG, never the 1920 px preview (amends D081); PdMount checks each against its revision's signed manifest (the SDK's `enumerate_thumbnails` checks nothing), a listing per photo on the session's gate, `normal`/`large`/`x-large` scaled down, GLib's URI escaping, files kept while their URI and mtime match, notes per session; every WebP frame's size read from its own header and checked before decoding
-- **Status:** accepted; amended by D135 (the listing's first page only)
+- **Status:** accepted; amended by D135 (the listing's first page only), by D152 and D153 (a batch asks for its URLs in its turn, then waits for the download slot without one)
 - **Decided by:** user
 - **Date:** 2026-11-13; consolidated 2026-11-17
 - **Context:** D081 decided that Photos' thumbnails go to `~/.cache/thumbnails` as PNG for the file manager, at prefetch
@@ -25,7 +25,8 @@
     the manifest is verified when that page is the whole listing, and a larger revision's thumbnail is checked by
     decryption only.]
   - **Pacing:** background turns of the session's gate (D110, D027), one per photo's listing and one per batch of at most
-    30 thumbnails; about two photos a second, the month opened last first.
+    30 thumbnails; about two photos a second, the month opened last first. [Since D153: the batch's turn covers the
+    request for the URLs only; a thumbnail whose URL expired before its download is tried again at the next open.]
   - **Sizes:** `normal` 128 px, `large` 256 px and `x-large` 512 px (thumbnail spec 0.9, which file managers ask for at
     large icon sizes); never scaled up; no `xx-large`.
   - **The PNG** carries the URI as GLib's `g_filename_to_uri` escapes it (what file managers hash), the capture time as
@@ -59,7 +60,7 @@
   docs/security/2026-11-15-review/verification.md (V-5), area2.md (C2-1); D027, D081, D110, D113, D135;
   `crates/pdmount-core/src/photos/thumbnails.rs`,
   `crates/pdmount-core/src/photos/thumbnails/frames.rs`, `crates/pdmount-backend/src/photos.rs`
-  (`Photos::thumbnail_ref`, `Photos::fetch_thumbnails`), `crates/pdmount-backend/src/proton.rs`
+  (`Photos::thumbnail_ref`, `Photos::locate_thumbnails`, `Photos::fetch_thumbnails`), `crates/pdmount-backend/src/proton.rs`
   (`verify_block_listing`, `FileOperations::get_secrets`; the listing was `get_revision_with_all_blocks`),
   `crates/pdmount-core/src/paths.rs` (`ProfilePaths::thumbnails_dir`); `sdk/node/file/mod.rs`
   (`enumerate_thumbnails`); freedesktop Thumbnail Managing Standard 0.9.

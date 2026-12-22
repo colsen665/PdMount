@@ -23,7 +23,7 @@ use super::*;
 use crate::fake_fs::fake_tree;
 use crate::units::HumanDuration;
 use bytes::Bytes;
-use pdmount_backend::fake::{FakeBackend, FakeClient};
+use pdmount_backend::fake::{FakeBackend, FakeClient, FakePoint};
 use pdmount_backend::{FileMeta, UploadSource};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -468,11 +468,14 @@ fn config(debounce: Duration) -> Config {
 /// property test.
 const DEBOUNCE: Duration = Duration::from_millis(5);
 
-async fn open(
+/// Opens and starts an engine; without `own_events`, it has no event task
+/// of its own and reads the stream only when the test syncs it.
+async fn open_with(
     backend: &FakeBackend,
     dir: &std::path::Path,
     device: &str,
     debounce: Duration,
+    own_events: bool,
 ) -> Arc<Engine> {
     let mut options = EngineOptions::in_dir(
         dir,
@@ -486,7 +489,11 @@ async fn open(
         .expect("engine");
     // The fake needs no pacing; every event sync would wait for its turns.
     engine.gate.set_interval(Duration::ZERO);
-    engine.start_background();
+    if own_events {
+        engine.start_background();
+    } else {
+        engine.start_background_polled();
+    }
     engine
 }
 
@@ -750,12 +757,22 @@ impl Instance {
         device: &str,
         debounce: Duration,
     ) -> Self {
+        Self::open_with(backend, dir, device, debounce, true)
+    }
+
+    fn open_with(
+        backend: &FakeBackend,
+        dir: &std::path::Path,
+        device: &str,
+        debounce: Duration,
+        own_events: bool,
+    ) -> Self {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("runtime");
-        let engine = runtime.block_on(open(backend, dir, device, debounce));
+        let engine = runtime.block_on(open_with(backend, dir, device, debounce, own_events));
         Self { runtime, engine }
     }
 
@@ -1031,6 +1048,12 @@ async fn engine_tree(engine: &Arc<Engine>) -> BTreeMap<String, Entry> {
     out
 }
 
+/// No background listing is queued or running and no refresh is under way
+/// or owed (D154).
+fn background_idle(engine: &Engine) -> bool {
+    engine.journal.listings_idle() && !engine.events_refreshing()
+}
+
 /// Names, kinds and bytes equal; modes where the drive records one (the
 /// app leaves it out).
 async fn assert_tree_is_fake(who: &str, tree: &BTreeMap<String, Entry>, backend: &FakeBackend) {
@@ -1115,13 +1138,24 @@ struct Fleet {
     /// Runs the app's calls, whichever instance is restarting.
     helper: tokio::runtime::Runtime,
     debounce: Duration,
+    /// Whether each engine has its own event task (`open_with`).
+    own_events: bool,
     /// The content last written through each device's inode.
     ack: HashMap<(Dev, Ino), Sha1Hash>,
     app_written: HashSet<Sha1Hash>,
+    /// Called when `quiesce` first waits for background work: a test holds
+    /// that work up and lets it go with it.
+    release_when_waiting: std::cell::Cell<Option<Box<dyn FnOnce()>>>,
 }
 
 impl Fleet {
     fn new(root: &std::path::Path, debounce: Duration) -> Self {
+        Self::with_events(root, debounce, true)
+    }
+
+    /// Without `own_events`, a device reads the event stream only when the
+    /// fleet syncs it: in a `Step::Sync` and in `quiesce`.
+    fn with_events(root: &std::path::Path, debounce: Duration, own_events: bool) -> Self {
         let backend = FakeBackend::new();
         backend.set_block_size(4096);
         backend.set_revision_limit(1000);
@@ -1137,11 +1171,12 @@ impl Fleet {
         let app = client("web", false);
         let dirs = Dev::ALL.map(|dev| root.join(dev.label()));
         let instances = Dev::ALL.map(|dev| {
-            Some(Instance::open(
+            Some(Instance::open_with(
                 &handles[dev.index()],
                 &dirs[dev.index()],
                 dev.label(),
                 debounce,
+                own_events,
             ))
         });
         let helper = tokio::runtime::Builder::new_current_thread()
@@ -1156,8 +1191,10 @@ impl Fleet {
             instances,
             helper,
             debounce,
+            own_events,
             ack: HashMap::new(),
             app_written: HashSet::new(),
+            release_when_waiting: std::cell::Cell::new(None),
         }
     }
 
@@ -1170,11 +1207,12 @@ impl Fleet {
     }
 
     fn reopen(&mut self, dev: Dev) {
-        self.instances[dev.index()] = Some(Instance::open(
+        self.instances[dev.index()] = Some(Instance::open_with(
             &self.handles[dev.index()],
             &self.dirs[dev.index()],
             dev.label(),
             self.debounce,
+            self.own_events,
         ));
     }
 
@@ -1242,6 +1280,51 @@ impl Fleet {
         }
     }
 
+    /// Waits until `dev` runs no background work that changes its tree: a
+    /// drain waits for the journal's entries only, and a listing still to come (a folder
+    /// listed again after a freed name, D069) or a refresh's listings
+    /// (docs/design/09-sync-engine.md §9.4) change it (D154).
+    fn wait_for_background(&self, dev: Dev) {
+        let engine = self.engine(dev);
+        self.instance(dev).run(async {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while !background_idle(&engine) {
+                if let Some(release) = self.release_when_waiting.take() {
+                    release();
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{dev:?}: background listings or a refresh still run after 30 s"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        });
+    }
+
+    /// Each device's first pass over the event stream, and the refresh it
+    /// starts (a device without a cursor takes a fresh one), so that later
+    /// changes on the drive reach it as events. For a fleet without event
+    /// tasks: the replays' own first passes can meet their first steps, and
+    /// a pass that follows at once (the poller's start) can read a change
+    /// before the step that should meet it.
+    fn first_passes(&self) {
+        assert!(!self.own_events, "the event tasks would poll too");
+        for dev in Dev::ALL {
+            let engine = self.engine(dev);
+            self.instance(dev).run(async {
+                engine.sync_events().await.expect("events");
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                while engine.events_refreshing() {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "{dev:?}: the first refresh still runs after 30 s"
+                    );
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            });
+        }
+    }
+
     /// Drains and syncs both devices until nothing changes any more.
     fn quiesce(&self) {
         let mut last = None;
@@ -1251,14 +1334,21 @@ impl Fleet {
                 self.instance(dev).run(engine.drain(Duration::from_secs(5)));
             }
             for dev in Dev::ALL {
+                self.wait_for_background(dev);
+            }
+            for dev in Dev::ALL {
                 let engine = self.engine(dev);
                 self.instance(dev)
                     .run(engine.sync_events())
                     .expect("events");
             }
+            // An event page can start listings (a node moved into a known
+            // folder, docs/design/10-multi-device-conflicts.md §10.5) or a
+            // refresh: then this round is not the last.
             let idle = Dev::ALL.iter().all(|dev| {
-                let counts = self.engine(*dev).journal.counts();
-                (counts.pending, counts.parked) == (0, 0)
+                let engine = self.engine(*dev);
+                let counts = engine.journal.counts();
+                (counts.pending, counts.parked) == (0, 0) && background_idle(&engine)
             });
             let mark = self.backend.changes_since(0).last().map(|(seq, _)| *seq);
             if idle && last == Some(mark) {
@@ -1793,6 +1883,96 @@ fn concurrent_regression_cases() {
         Step::Sync(A),
         Step::Sync(B),
     ]);
+}
+
+/// The fleet is quiet only once no listing runs in the background. B lists
+/// its root again after unlinking the `/a` that hid the app's `/a` (D069);
+/// that listing is held at the fake, and a drain, which waits for the journal's entries
+/// only, returns at once. Before D154 the check came first and B showed no
+/// `/a` (under load, 53 of 320 runs of `concurrent_regression_cases`).
+#[test]
+fn quiet_waits_for_a_listing_in_the_background() {
+    use self::Remote as R;
+    use Dev::*;
+    use Op::*;
+    let s = |p: &str| p.to_owned();
+    let temp = temp_dir();
+    let mut fleet = Fleet::with_events(temp.path(), DEBOUNCE, false);
+    // B's cursor comes before the app's `/a`, and B reads it only in its
+    // sync below, so `/a` meets B's own `/a` there.
+    fleet.first_passes();
+    // B's `/a` stays local until the end, so its event sync hides the
+    // app's `/a` behind it (a clash, D040).
+    fleet.engine(B).journal.pause(true);
+    for step in [
+        // Lists B's root before the app's `/a` exists.
+        Step::Local(B, Rename(s("/d/d"), s("/d/d"), false)),
+        Step::App(R::Create(s("/a"), vec![7; 100])),
+        Step::Local(B, Create(s("/a"))),
+        Step::Sync(B),
+    ] {
+        fleet.step(&step);
+    }
+    // B's next listing is the one its unlink asks for.
+    let held = fleet.handles[B.index()].pause_at(FakePoint::ListBeforeRead);
+    fleet.step(&Step::Local(B, Unlink(s("/a"))));
+    fleet.helper.block_on(async {
+        tokio::time::timeout(Duration::from_secs(10), held.reached())
+            .await
+            .expect("the listing after the unlink starts");
+    });
+    fleet.engine(B).journal.pause(false);
+    fleet
+        .release_when_waiting
+        .set(Some(Box::new(move || held.release())));
+    fleet.check_settled(temp.path());
+    fleet.finish();
+}
+
+/// The fleet is quiet only once no refresh runs: a change from before the
+/// refresh's cursor reaches the device only through its listings. A user's
+/// request in flight on B holds the refresh the server asks for before its
+/// first turn (a listing under way holds a turn, which the event sync
+/// waits for; this gap does not). Before D154 the check came first and B
+/// showed no `/x`.
+#[test]
+fn quiet_waits_for_a_refresh() {
+    use self::Remote as R;
+    use Dev::*;
+    use Op::*;
+    let s = |p: &str| p.to_owned();
+    let temp = temp_dir();
+    let mut fleet = Fleet::with_events(temp.path(), DEBOUNCE, false);
+    fleet.first_passes();
+    // Lists B's root, so that a refresh lists it again.
+    fleet.step(&Step::Local(B, Rename(s("/d/d"), s("/d/d"), false)));
+    // B's next poll, its sync below, is answered with a refresh; its fresh
+    // cursor comes after the app's `/x`, whose event B never reads.
+    fleet.step(&Step::App(R::Create(s("/x"), vec![8; 100])));
+    fleet.backend.request_refresh();
+    // The refresh's listings take plain background turns, which wait for
+    // the request to end; the event sync's patient turn waits at most 2 s.
+    let (end, ended) = tokio::sync::oneshot::channel::<()>();
+    let (started, start) = std::sync::mpsc::channel();
+    let engine = fleet.engine(B);
+    fleet.instance(B).runtime.spawn(async move {
+        let _request = engine.gate.foreground();
+        let _ = started.send(());
+        let _ = ended.await;
+    });
+    start
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the request starts");
+    fleet.step(&Step::Sync(B));
+    assert!(
+        fleet.engine(B).events_refreshing(),
+        "the poll asked for a refresh"
+    );
+    fleet.release_when_waiting.set(Some(Box::new(move || {
+        let _ = end.send(());
+    })));
+    fleet.check_settled(temp.path());
+    fleet.finish();
 }
 
 /// A folder the app trashed while A wrote into a clean file inside it: the

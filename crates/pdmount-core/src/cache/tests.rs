@@ -1095,6 +1095,107 @@ async fn an_interactive_read_raises_a_scan_download_waiting_for_its_permit() {
     assert_eq!(guard.held(), SEALED_BLOCK, "a scan block");
 }
 
+/// The same for a prefetch download waiting for the session's one prefetch
+/// permit, behind a pin's blocks say (D153).
+#[tokio::test]
+async fn an_interactive_read_raises_a_prefetch_download_waiting_for_its_permit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (cache, _store, link, rev) = setup(dir.path(), 1 << 20).await;
+    cache.layout(&link, &rev, 10).await.expect("layout");
+    let other = cache.download_slot(Priority::Prefetch).await.expect("slot");
+    let prefetch = |index| {
+        let cache = Arc::clone(&cache);
+        let key = BlockKey::new(&link, &rev, index);
+        tokio::spawn(async move { cache.get(&key, 4, Priority::Prefetch).await })
+    };
+    let (joined, queued) = (prefetch(1), prefetch(2));
+    let key = BlockKey::new(&link, &rev, 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(cache.in_flight(&key), "the prefetch waits");
+    let read = tokio::time::timeout(
+        Duration::from_secs(5),
+        cache.get(&key, 4, Priority::Interactive),
+    )
+    .await
+    .expect("the read waited behind the prefetch queue")
+    .expect("get");
+    assert_eq!(&read[..], b"0123");
+    assert_eq!(&joined.await.expect("join").expect("get")[..], b"0123");
+    assert_eq!(counter(&cache.metrics.cache_misses), 1, "one download");
+    assert_eq!(counter(&cache.metrics.prefetched_blocks), 0, "the user's");
+    // One nobody joins still waits for the prefetch permit.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!queued.is_finished());
+    drop(other);
+    queued.await.expect("join").expect("get");
+    assert_eq!(counter(&cache.metrics.prefetched_blocks), 1);
+    assert!(cache.raises.lock().is_empty());
+}
+
+/// A scan read that joins a prefetch download waiting for the prefetch
+/// permit raises it to the scan class: it does not wait behind that queue,
+/// nor beside another scan download. The block counts as the scan's. While
+/// it waits for the scan permit, a user's read raises it again (D153).
+#[tokio::test]
+async fn a_scan_read_raises_a_prefetch_download_waiting_for_its_permit() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (cache, _store, link, rev, _) = setup_with(dir.path(), 1 << 20, b"0123456789abcdef").await;
+    let guard = scan_seat(&cache, 1 << 20, 10);
+    cache.layout(&link, &rev, 16).await.expect("layout");
+    let _prefetch = cache.download_slot(Priority::Prefetch).await.expect("slot");
+    let key = |index| BlockKey::new(&link, &rev, index);
+    let get = |index, priority| {
+        let (cache, key) = (Arc::clone(&cache), key(index));
+        tokio::spawn(async move { cache.get(&key, 4, priority).await })
+    };
+    let limit = Duration::from_secs(5);
+    let queued = get(1, Priority::Prefetch);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(cache.in_flight(&key(1)), "the prefetch waits");
+    // A readahead changes nothing.
+    let ahead = get(1, Priority::Readahead);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!ahead.is_finished());
+    let scan = tokio::time::timeout(limit, get(1, Priority::Scan));
+    let scan = scan.await.expect("waited behind the prefetch queue");
+    assert_eq!(&scan.expect("join").expect("get")[..], b"0123");
+    queued.await.expect("join").expect("get");
+    ahead.await.expect("join").expect("get");
+    assert_eq!(counter(&cache.metrics.cache_misses), 1, "one download");
+    assert_eq!(counter(&cache.metrics.prefetched_blocks), 0, "the scan's");
+    assert_eq!(guard.held(), SEALED_BLOCK, "a scan block");
+
+    // Another scan download runs: the raised one waits for it, until a
+    // user's read raises it once more.
+    let _scan = cache.download_slot(Priority::Scan).await.expect("slot");
+    let queued = get(2, Priority::Prefetch);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let scan = get(2, Priority::Scan);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!scan.is_finished(), "one scan download at a time");
+    let read = tokio::time::timeout(limit, get(2, Priority::Interactive));
+    let read = read.await.expect("waited behind the scan queue");
+    assert_eq!(&read.expect("join").expect("get")[..], b"4567");
+    scan.await.expect("join").expect("get");
+    queued.await.expect("join").expect("get");
+
+    // Both raises before the flight first waits, in either order: the
+    // futures are polled before its task runs.
+    let (scan, user) = (Priority::Scan, Priority::Interactive);
+    for (index, [first, second]) in [(3, [scan, user]), (4, [user, scan])] {
+        let key = key(index);
+        let reads = futures::future::join_all(
+            [Priority::Prefetch, first, second].map(|priority| cache.get(&key, 4, priority)),
+        );
+        let reads = tokio::time::timeout(limit, reads);
+        let reads = reads.await.expect("a raise was lost");
+        assert!(reads.iter().all(Result::is_ok), "{index}: {reads:?}");
+    }
+    assert_eq!(counter(&cache.metrics.cache_misses), 4);
+    assert_eq!(guard.held(), SEALED_BLOCK, "the others are the user's");
+    assert!(cache.raises.lock().is_empty());
+}
+
 /// Scan blocks that leave the disk by another path than the share's
 /// eviction (`cache gc`, a wipe, the cap) are no scan blocks any more, and
 /// neither is one another read downloads again: the share counts only the

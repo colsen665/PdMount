@@ -33,15 +33,26 @@ field names (`docs/orchestration.md`, T10); tools that only some tasks use are i
 ## CI
 
 - Which run: `AGENTS.md`, Git, "Which CI" (D084). An agent runs `scripts/ci.sh --quick` unless its brief says
-  otherwise; the full run (about an hour) is the orchestrator's, on the merged result (`docs/multi-task-runs.md` §5).
+  otherwise; the full run (about 12 minutes) is the orchestrator's, on the merged result (`docs/multi-task-runs.md` §5).
 - Locally `scripts/ci.sh` prints one line per step and, for a failed step, an excerpt and the log's path; each step's
   whole output is in `target/ci/<nn>-<step>.log` (emptied at the start of a run). `--verbose`, or `CI` set as on GitHub
   Actions, streams everything (D147). Every run, quick or full, holds `target/ci.lock`: a second `scripts/ci.sh` in
   the same checkout is refused at once.
+- Its temporary files go to `<dir>/tmp`, `<dir>` the local key `PDMOUNT_CI_TMP` (CI.4), not on a `noexec` mount (tests
+  run scripts from it); without the key it exits 3: ask the user. A `TMPDIR` set by the caller wins; with `CI` set the
+  key is not read.
+- The `test` step runs the workspace's test binaries and the doc-tests at once (`parallel_tests` in `scripts/ci.sh`;
+  the list comes from `cargo test --no-run`). Each has its own log, `target/ci/test/<package>-<kind>-<name>.log`;
+  `target/ci/<nn>-test.log` holds them one after another, each under a `--- test binary: …; log: …` line, and a failed
+  one shows that line, its `failures:` block and a `--- FAILED (exit <n>)` line. Two binaries' tests run at the same
+  time, so a test that shares a path, port or mount point with another binary's fails only in CI.
 - Plus the scenarios the task adds or changes and the neighbouring ones it could affect: `cargo build -p pdmount
   --features fake-backend`, then `BACKEND=fake tests/scenarios/<name>.sh`.
-- Scenario roots: `scripts/ci.sh` locks one root per checkout (`/dev/shm/pdmount-ci-<n>`, D098); a scenario script
-  run directly gets its own `SCENARIO_ROOT` (the default `/dev/shm/pdmount-tests` is shared).
+- Scenario lanes (D098 amended): the full run's scenarios run in lanes at once (`--lanes <n>`; `--lanes 1` runs them
+  one after another), each a step `scenarios, lane <name>` with a root of its own, private and locked
+  (`/dev/shm/pdmount-ci-<n>-lane-<name>`; with `SCENARIO_ROOT` set, its `lane-<name>`). A lane's scenario logs stay in
+  `target/ci/scenarios/<lane>/`; a failed lane shows its failed runs with their logs' paths. A scenario script run
+  directly gets its own `SCENARIO_ROOT` (the default `/dev/shm/pdmount-tests` is shared).
 - No cargo commands in a worktree while `scripts/ci.sh` runs there (a rebuild replaces the binary the scenarios use).
 - A failure in a test the task did not touch: rerun it once. Name it in the report either way; never loosen an
   assertion. Known flaky tests: below.
@@ -86,6 +97,15 @@ the current state of branches, pins and pushes is in `TODO.md`, "Current state".
   name `unmount --wait` and `reset` do not wait for the daemon and scenarios fail misleadingly. Use
   `<tools dir>/bin/<dir>/pdmount`. Swap a binary under a running test with `cp --remove-destination` ("Text file
   busy" otherwise).
+- Interrupting `scripts/ci.sh` (Ctrl-C, SIGTERM) ends what it runs in the background, the release build, the test
+  binaries and the scenario lanes, before it gives up its locks (exit 130 or 143 in the test step and the lanes; about
+  10 s when a test hangs); an OpenRC supervisor of a `service` test can outlive it. The test binaries' mounts are detached; the scenarios' mounts and profiles may be left under
+  the lane roots. A `mounted` or `bulk_read` test killed while its own mount has a request in flight can stay behind as
+  an unkillable zombie (a thread in uninterruptible `fuse_check_timeout`, observed on kernel 6.18; without root only a
+  reboot ends it); `ps -eo pid,stat,comm | awk '$2 ~ /^[ZD]/'` lists them. Interrupt the test step only when needed. A
+  plain `cargo test` has the same problem on Ctrl-C.
+- On tokio's paused clock a test that awaits a turn or a permit can hang instead of failing when the code is wrong: wrap
+  the wait in `tokio::time::timeout`. A timer can be 1 ms late there: allow it in assertions on elapsed time.
 - Don't `SIGSTOP` a background task's shell: the harness ends the task and signals its process group, and `m4.sh`'s
   EXIT trap unmounts.
 
@@ -94,8 +114,8 @@ the current state of branches, pins and pushes is in `TODO.md`, "Current state".
   `pdmount --profile fake-scenarios unmount` looks in `~/.local/share`, takes the live daemon for stale and unmounts it
   lazily. To inspect a fake profile by hand, source `lib.sh` with `BACKEND=fake` and use `pd`.
 - Fake runs keep everything under `SCENARIO_ROOT` (tmpfs), the profile included, so the daemon log is
-  `$SCENARIO_ROOT/xdg/state/pdmount/<profile>.log` and is gone after a reboot. A checkout's CI root keeps its
-  profiles between full runs: remove it before rerunning after a run that failed halfway (Known gaps).
+  `$SCENARIO_ROOT/xdg/state/pdmount/<profile>.log` and is gone after a reboot. A checkout's CI lane roots keep their
+  profiles between full runs: remove them before rerunning after a run that failed halfway (Known gaps).
 - The fake's change log is shared by all scenarios: temp-name checks look only at changes after `scenario_area`'s mark
   (`fake changes --after`). git's detached auto-maintenance is off in `git_env`. `status` exits 1 without a session
   (always on the fake): never pipe it under `pipefail`.
@@ -110,6 +130,11 @@ the current state of branches, pins and pushes is in `TODO.md`, "Current state".
 - `mounted.rs` `fsync_of_a_remote_path_waits_for_the_upload`: about 1 in 40 under load, unmount ECONNABORTED (cause
   not found; the kernel's FUSE sources are not installed here).
 - `poller/tests.rs` `a_running_poller_follows_the_volume_in_use` (once at load 5.5).
+- `tests/service.rs` `openrc_a_failed_start_leaves_no_supervisor`: about 1 start in 3 hangs for 120 s and fails
+  ("a supervisor is left") when it starts together with the other test binaries (observed): OpenRC's supervise-daemon
+  does not reap the stand-in daemon that exits at once, and its stop waits. Alone it passed in every run (about 5.5 s).
+  `scripts/ci.sh` therefore starts the `service` binary after the others have ended (`serial_tests`); running it
+  beside them by hand has the same failure.
 - Others seen once under load: Known gaps. (x16's `/d` race in the manifest is fixed by D150.)
 
 **Benchmarks and the real account:** `docs/testing.md` (`scripts/bench/m4.sh`, D057; the real account's limits, load

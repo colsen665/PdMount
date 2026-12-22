@@ -1,5 +1,5 @@
 # D110 — Further trees: one engine per tree with its own state under `trees/<key>/`, one profile-wide disk cap and one set of session limits, a router only for mounts with several trees, a write gate beside the access rules, one poller per volume with per-tree cursors, `[[roots]]` with a test-only kind; roots mount in the background after the readiness report (or a keyring wait), per-mount states so `status` never waits, an outside or forced unmount is noticed, dead mounts cleared; the stop drains and stops all mounts at once, a second signal hurries it; a gone share's engine retired, its cleanup tracked, a removed tree answers ENOENT/EIO, `reset --orphan-trees`; the session's gate queues turns only, the event sync's turns wait for users at most 2 s, turns hold metadata only (pins' blocks and thumbnails on the prefetch slot); the refresh task is a background task that ends when the root is gone
-- **Status:** accepted; amended by D136 (`cache wipe`), by D150 (`status` lists the trees opened while a root is mounting)
+- **Status:** accepted; amended by D136 (`cache wipe`), by D150 (`status` lists the trees opened while a root is mounting), by D152 (the event sync's turns go before waiting guesses), by D153 ("metadata only" holds for small-file prefetch and the pending markers too), by D155 (a pin's block pages in turns, one a turn; once its downloads started, they wait for users at most 2 s)
 - **Decided by:** user
 - **Date:** 2026-11-14; consolidated 2026-11-17
 - **Context:** M5.10 (`docs/plans/m5.md`) fixes the shape (D079, D080, D107) but leaves the details open: where a further
@@ -27,6 +27,7 @@
   - The session's gate queues turns only; the event sync's steps wait for users at most 2 s (`EVENT_PATIENCE`), then
     queue like any turn. Turns hold metadata requests only: a pin's blocks and a thumbnail batch's downloads use the
     prefetch slot. This amends D060's fetching: its new turn every 16 blocks is gone. No rate goes up (`cs/README.md`).
+    [Small-file prefetch and the pending markers' reader still downloaded in their turns, until D153.]
   - A write gate per tree beside the access rules, changeable at runtime (it is not a kernel `ro` mount); closed for
     every further tree except the `test` kind's `writable`.
   - A router only for mounts with several trees, so My Files keeps its inode numbers.
@@ -72,8 +73,11 @@
     further tree on My Files' volume makes that volume polled twice until the next start.
   - Remote changes arrive under a steady load in any tree within about 2 s per step of a sync (a typical page: a poll, a
     batch, a listing or two, so well within D037's `poll_interval` + 10 s).
-  - A pin downloads during user requests, in the prefetch slot (interactive reads keep at least two of five), and between
-    files still waits for the foreground (its block list's turn). A waiting speculative turn may lose its place in the
+  - A pin downloads during user requests, in the prefetch slot (interactive reads keep two of five, one while a scan download runs, D111), and between
+    files still waits for the foreground (its block list's turn). [Since D155: a file's metadata requests run in turns,
+    one block page a turn; those before its first download (its layout and the manifest's walk) wait for the
+    foreground, and once its downloads have started, a page it lists again waits for users at most 2 s, as the event
+    sync's steps, and goes before the waiting guesses.] A waiting speculative turn may lose its place in the
     queue to one asked for later; nothing waits for good that did not before.
   - R-9 (`docs/security/2026-10-31-review/verification.md`) suggested a free-space check per pin turn; with no turn per
     16 blocks, such a check goes per block in `fetch_pinned` (still open).

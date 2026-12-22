@@ -511,10 +511,51 @@ impl Engine {
         Ok(())
     }
 
+    /// Downloads into the cache the base's blocks that staging block
+    /// `index` still reads, one after the other, each located right before
+    /// its download ([`Engine::locate_paced`]), so a target that expired
+    /// while the others downloaded is listed again in a turn. The staging
+    /// block is then materialized from the cache. `started`: whether a
+    /// download of the base has started, as for a pin; set by the first.
+    /// `Ok(true)` once all of them are in the cache; `Ok(false)` when it
+    /// stopped because `staged` is no longer `ino`'s staging (the file
+    /// deleted or replaced), checked before each block's turns and its
+    /// download.
+    async fn fetch_base_blocks(
+        &self,
+        ino: Ino,
+        staged: &Arc<StagingLock>,
+        base: &Base,
+        layout: &Layout,
+        index: u64,
+        started: &mut bool,
+    ) -> Result<bool> {
+        let current = || self.is_current_staging(ino, staged);
+        let Some((start, end)) = staged.lock().base_range(index) else {
+            return Ok(true);
+        };
+        for span in layout.spans(start, end - start) {
+            let key = BlockKey::new(&base.link, &base.rev, span.index);
+            if self.cache.contains(&key) {
+                continue;
+            }
+            if !current() {
+                return Ok(false);
+            }
+            self.locate_paced(&key, *started, current).await?;
+            if !current() {
+                return Ok(false);
+            }
+            self.cache.get(&key, span.len, Priority::Prefetch).await?;
+            *started = true;
+        }
+        Ok(true)
+    }
+
     /// Materializes all of `base` into `staged`. `Ok` also when the drive
     /// no longer has the revision (logged): the base then stays.
     async fn fetch_base(&self, ino: Ino, staged: &Arc<StagingLock>, base: &Base) -> Result<()> {
-        // `materialize` returns nothing else for a revision the drive no
+        // `materialize_into` returns nothing else for a revision the drive no
         // longer has; a staging gone meanwhile is `Ok`.
         let lost = |error: CoreError| -> Result<()> {
             match error {
@@ -530,21 +571,24 @@ impl Engine {
                 error => Err(error),
             }
         };
-        // The block list in a background turn (D027), the blocks at
-        // prefetch priority without one, as pins fetch theirs.
-        let layout = {
-            let _turn = self.gate.background().await;
-            self.cache
-                .layout(&base.link, &base.rev, base.rev_size)
-                .await
+        // Every metadata request in background turns, one block page per
+        // turn (D027, D155), the blocks at prefetch priority without one, as
+        // pins fetch theirs.
+        let current = || self.is_current_staging(ino, staged);
+        let layout = match self
+            .located_layout(&base.link, &base.rev, base.rev_size, current)
+            .await
+        {
+            Ok(Some(layout)) => layout,
+            // Deleted or replaced meanwhile.
+            Ok(None) => return Ok(()),
+            Err(error) => return lost(error),
         };
-        if let Err(error) = layout {
-            return lost(error);
-        }
         let mut stalls = 0;
         let mut previous = Vec::new();
+        let mut started = false;
         loop {
-            if !self.is_current_staging(ino, staged) {
+            if !current() {
                 return Ok(());
             }
             let missing = staged
@@ -561,8 +605,29 @@ impl Engine {
                     ));
                 }
             }
-            if let Err(error) = self.materialize(ino, &missing, Priority::Prefetch).await {
-                return lost(error);
+            for &index in &missing {
+                // Deleted or replaced during this round: none of its other
+                // blocks is fetched.
+                if !current() {
+                    return Ok(());
+                }
+                let fetched = self
+                    .fetch_base_blocks(ino, staged, base, &layout, index, &mut started)
+                    .await;
+                match fetched {
+                    Ok(true) => {}
+                    Ok(false) => return Ok(()),
+                    Err(error) => return lost(error),
+                }
+                // Into `staged` only, from the blocks just fetched: a
+                // staging that replaced it meanwhile has a base of its own,
+                // which this fetch did not locate (its next fetch does).
+                let materialized = self
+                    .materialize_into(ino, staged, &[index], Priority::Prefetch)
+                    .await;
+                if let Err(error) = materialized {
+                    return lost(error);
+                }
             }
             previous = missing;
         }

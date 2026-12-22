@@ -389,7 +389,8 @@ pub(crate) async fn sync_trees(volume: &str, trees: &[Arc<Engine>]) -> Result<()
     }
     loop {
         let page = {
-            // Patient: a steady load must not stop the sync (D120).
+            // Patient: neither a steady load nor queued prefetch may hold up
+            // the sync (D120, D152).
             let _turn = lead
                 .gate
                 .background_patient(crate::events::EVENT_PATIENCE)

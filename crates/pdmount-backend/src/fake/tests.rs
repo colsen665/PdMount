@@ -90,6 +90,48 @@ async fn the_timeline_pages_newest_first_with_related_photos() {
     assert!(mine.events.is_empty());
 }
 
+/// A thumbnail's URL works for 30 minutes; then, and for one the server did
+/// not list, the answers are the adapter's: not permanent, and permanent
+/// (D153).
+#[tokio::test(start_paused = true)]
+async fn a_thumbnails_url_expires() {
+    let fake = FakeBackend::new();
+    let photo = fake
+        .add_photo("IMG.jpg", bytes(b"x"), 1_678_881_600, Vec::new(), None)
+        .await
+        .expect("photo");
+    let tree = fake.photos_tree().expect("tree");
+    let nodes = tree.get_nodes(std::slice::from_ref(&photo)).await;
+    let node = nodes.expect("nodes").remove(0).expect("node");
+    let revision = node.active_revision.expect("revision");
+    let reference = fake
+        .thumbnail_ref(PHOTOS_VOLUME, &photo, &revision)
+        .await
+        .expect("reference")
+        .expect("a thumbnail");
+    let located = fake
+        .locate_thumbnails(PHOTOS_VOLUME, &[reference])
+        .await
+        .expect("located");
+    let fetch = async |located: &[LocatedThumbnail]| {
+        fake.fetch_thumbnails(PHOTOS_VOLUME, located)
+            .await
+            .expect("answers")
+            .remove(0)
+    };
+    tokio::time::sleep(Duration::from_secs(29 * 60)).await;
+    fetch(&located).await.expect("still good");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let expired = fetch(&located).await.expect_err("expired");
+    assert!(!expired.is_permanent(), "{expired:?}");
+    let unlisted = LocatedThumbnail {
+        url: None,
+        ..located[0].clone()
+    };
+    let missing = fetch(&[unlisted]).await.expect_err("missing");
+    assert_eq!(missing, BackendError::NotFound);
+}
+
 fn meta() -> FileMeta {
     FileMeta {
         mtime: SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
@@ -1775,4 +1817,23 @@ async fn shared_with_me_lists_the_members_shares_and_the_core_stream_signals() {
             .await
             .is_err()
     );
+}
+
+/// Locating a block without asking for the layout first (it came from the
+/// store) lists its page alone, as the adapter (D153).
+#[tokio::test]
+async fn locating_a_block_lists_one_page_without_the_layout() {
+    let fake = FakeBackend::new();
+    let root = fake.root().await.expect("root").link_id;
+    let (link, rev) = fake
+        .upload_new(&root, "f", bytes(b"x"), meta())
+        .await
+        .expect("upload");
+    fake.locate_block(&link, &rev, 1).await.expect("located");
+    assert_eq!(fake.block_pages_listed(), 1);
+    assert_eq!(
+        &fake.fetch_block(&link, &rev, 1).await.expect("block")[..],
+        b"x"
+    );
+    assert_eq!(fake.block_pages_listed(), 1);
 }

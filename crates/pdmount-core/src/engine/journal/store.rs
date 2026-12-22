@@ -301,6 +301,9 @@ pub(super) struct State {
 struct Listings {
     queued: Vec<Ino>,
     open: BTreeMap<Ino, u32>,
+    /// Background listings started and not ended, failed or aborted yet
+    /// (`engine::CountedListing`), those taken from `queued` included.
+    running: usize,
 }
 
 /// A running upload's place: one of its tree's and one of the session's.
@@ -494,9 +497,35 @@ impl Journal {
         self.wake.notify_one();
     }
 
-    /// The listings asked for since the last call.
+    /// The listings asked for since the last call. They count as running
+    /// from here, under the same lock, so no moment shows them neither
+    /// queued nor running; each caller ends one with
+    /// [`Self::listing_ended`].
     pub(super) fn take_listings(&self) -> Vec<Ino> {
-        std::mem::take(&mut self.listings.lock().queued)
+        let mut listings = self.listings.lock();
+        let taken = std::mem::take(&mut listings.queued);
+        listings.running += taken.len();
+        taken
+    }
+
+    /// A background listing starts (`engine::CountedListing`).
+    pub(crate) fn listing_started(&self) {
+        self.listings.lock().running += 1;
+    }
+
+    /// A background listing ended, failed or was aborted.
+    pub(crate) fn listing_ended(&self) {
+        let mut listings = self.listings.lock();
+        debug_assert!(listings.running > 0, "a listing ended that never started");
+        listings.running = listings.running.saturating_sub(1);
+    }
+
+    /// No background listing is queued or running: a drain waits for
+    /// the journal's entries only, so a test that waits for quiet waits for this too.
+    #[cfg(test)]
+    pub(crate) fn listings_idle(&self) -> bool {
+        let listings = self.listings.lock();
+        listings.queued.is_empty() && listings.running == 0
     }
 
     /// A listing taken by [`Self::take_listings`] succeeded.

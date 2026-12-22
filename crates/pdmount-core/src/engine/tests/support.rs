@@ -751,3 +751,55 @@ pub(super) async fn wait_for<F: std::future::Future<Output = bool>>(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+// ---- long files located in background turns (D155) ----
+
+/// Bytes per block and blocks of a long file: three pages of the block
+/// listing.
+pub(super) const LONG_BLOCK: usize = 243;
+pub(super) const LONG_BLOCKS: usize = 50;
+
+/// A download rate of 24.3 s a block: page 1, listed first, is about 463 s
+/// old when block 20 starts, less than the 480 s a target counts as
+/// located; page 2, listed a turn later, is past 480 s at block 21. Page 3
+/// is as old at block 41, and a page listed again before its first block
+/// is less than 480 s old at its last. The margins (17 s, 6 s) take the
+/// turns of other background work.
+pub(super) const SLOW_RATE: u64 = 10;
+
+/// The size of a long file: its last block is partial.
+pub(super) const LONG_SIZE: usize = LONG_BLOCK * (LONG_BLOCKS - 1) + 100;
+
+/// The content of a long file, [`LONG_SIZE`] bytes.
+pub(super) fn long_content() -> Bytes {
+    Bytes::from((0..LONG_SIZE).map(|i| (i % 251) as u8).collect::<Vec<u8>>())
+}
+
+/// Downloads from `backend` at `rate` bytes a second; `None`: at once.
+pub(super) fn download_rate(backend: &FakeBackend, rate: Option<u64>) {
+    backend.set_profile(pdmount_backend::fake::NetProfile {
+        down_bytes_per_sec: rate,
+        ..Default::default()
+    });
+}
+
+/// A background turn of the session's gate for the test, at once.
+pub(super) async fn hold_turn(engine: &Engine) -> crate::gate::Turn<'_> {
+    let turn = engine.gate.background_patient(Duration::ZERO);
+    tokio::time::timeout(Duration::from_secs(5), turn)
+        .await
+        .expect("a turn")
+}
+
+/// Waits, at most `within` on the paused clock, until `count` blocks are
+/// in the cache.
+pub(super) async fn blocks_cached(engine: &Engine, count: u64, within: Duration) {
+    let waited = tokio::time::timeout(within, async {
+        while engine.cache_stats().blocks < count {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    waited
+        .await
+        .unwrap_or_else(|_| panic!("{} of {count} blocks", engine.cache_stats().blocks));
+}

@@ -171,6 +171,49 @@ fn unmount(runtime: &tokio::runtime::Runtime, mount: Mount) {
     runtime.block_on(mount.engine.shutdown()).expect("shutdown");
 }
 
+/// A session that outlives its mount, as when a Flatpak app's sandbox holds
+/// a copy of it, fails the unmount after the limit instead of hanging; here
+/// an open file keeps it.
+#[test]
+fn an_unmount_whose_session_stays_times_out() {
+    let Some((runtime, temp, mnt)) = setup() else {
+        return;
+    };
+    if std::fs::metadata(temp.path()).expect("stat").uid() == 0 {
+        eprintln!("skipped: root's unmount is not lazy, an open file refuses it");
+        return;
+    }
+    let backend = FakeBackend::new();
+    let mount = mount(&runtime, &backend, &temp.path().join("state"), &mnt);
+    let held = std::fs::File::open(&mnt).expect("open the mount's root");
+    let limit = std::time::Duration::from_millis(500);
+    let started = std::time::Instant::now();
+    let error = mount
+        .mounted
+        .unmount_within(limit)
+        .expect_err("the session stays");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut, "{error}");
+    assert!(error.to_string().contains("mount namespace"), "{error}");
+    assert!(started.elapsed() >= limit);
+    // Wait for the detach, so the temporary directory can be removed. Matched on the path's
+    // unique end: the table has symlinks resolved and spaces escaped.
+    let unique = temp.path().file_name().expect("a name").to_str();
+    let tail = format!("/{}/mnt ", unique.expect("utf8"));
+    let mounted = || {
+        let table = std::fs::read_to_string("/proc/self/mountinfo").expect("mount table");
+        table.contains(&tail)
+    };
+    while mounted() {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(30),
+            "the mount was not detached"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(held);
+    runtime.block_on(mount.engine.shutdown()).expect("shutdown");
+}
+
 #[test]
 fn mount_serves_rsync_and_git_reads() {
     let Some((runtime, temp, mnt)) = setup() else {

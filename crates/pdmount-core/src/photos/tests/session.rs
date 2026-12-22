@@ -360,3 +360,55 @@ async fn a_burst_of_photo_opens_is_a_scan_of_the_session() {
         tree.release(handle);
     }
 }
+
+/// The event sync of an engine tree does not wait for a thumbnail batch of
+/// Photos that waits for the session's prefetch download slot (D153).
+#[tokio::test]
+async fn an_engines_event_sync_passes_a_thumbnail_batch_waiting_for_its_slot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fake = FakeBackend::new();
+    add(&fake, "IMG_1.jpg", MARCH_2023).await;
+    let (engine, _) = engine_with(&fake, &dir.path().join("my-files"), Config::default(), 1).await;
+    engine.sync_events().await.expect("events");
+    let (setup, march) = photos_beside(
+        &fake,
+        &dir.path().join("photos"),
+        &engine,
+        Config::default(),
+    )
+    .await;
+    let tree = &setup.tree;
+    let thumbnailer = Arc::new(Thumbnailer::new(thumbnails_in(dir.path())));
+    let hook: Arc<dyn ThumbnailHook> = thumbnailer.clone();
+    tree.set_thumbnail_hook(Some(hook));
+    assert_eq!(names(tree, march).len(), 1);
+    let (_, photos) = thumbnailer.next_batch().expect("a batch");
+    let root = fake.root().await.expect("root").link_id;
+    fake.create_folder(&root, "new", UNIX_EPOCH)
+        .await
+        .expect("mkdir");
+
+    tree.gate.set_interval(Duration::from_millis(500));
+    tokio::time::pause();
+    let slot = engine.limits().downloads().slot(Priority::Prefetch).await;
+    let slot = slot.expect("slot");
+    let batch = tokio::spawn({
+        let (tree, thumbnailer) = (Arc::clone(tree), Arc::clone(&thumbnailer));
+        async move { tree.thumbnail_batch(&thumbnailer, photos).await }
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!batch.is_finished(), "the batch waits for the slot");
+    // A poll, the node and the root's listing: three turns.
+    tokio::time::timeout(Duration::from_secs(2), engine.sync_events())
+        .await
+        .expect("the sync waited for the batch")
+        .expect("events");
+    assert!(matches!(
+        engine.lookup(ROOT_INO, b"new"),
+        Ok(Lookup::Found(_))
+    ));
+    assert!(!batch.is_finished());
+    drop(slot);
+    batch.await.expect("join").expect("batch");
+    assert_eq!(thumbnail_files(dir.path(), "normal").len(), 1);
+}

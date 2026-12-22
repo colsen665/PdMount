@@ -98,6 +98,119 @@ async fn a_tree_whose_write_gate_is_closed_reads_no_markers() {
     assert!(notices.try_recv().is_err(), "announced twice");
 }
 
+/// The download of a marker's block holds no turn: an event sync goes on
+/// while it hangs, and the marker is read when it ends (D153).
+#[tokio::test]
+async fn events_do_not_wait_for_a_markers_block() {
+    let backend = marker_drive().await;
+    upload_marker(&backend, "m1", &body("m1")).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let engine = reader(&backend, dir.path()).await;
+    engine.sync_events().await.expect("events");
+    let root = backend.root().await.expect("root").link_id;
+    remote_file(&backend, &root, "new.txt", b"new").await;
+    // A second per byte: more than a minute for the marker.
+    backend.set_profile(pdmount_backend::fake::NetProfile {
+        down_bytes_per_sec: Some(1),
+        ..Default::default()
+    });
+    backend.take_peak_block_fetches();
+    tokio::time::pause();
+    let scan = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        async move { engine.scan_markers().await }
+    });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(backend.take_peak_block_fetches(), 1, "the block's download");
+    tokio::time::timeout(Duration::from_secs(1), engine.sync_events())
+        .await
+        .expect("the sync waited for the marker's block")
+        .expect("events");
+    found(engine.lookup(ROOT_INO, b"new.txt").expect("lookup"));
+    assert!(!scan.is_finished());
+    scan.await.expect("join").expect("scan");
+    assert_eq!(engine.incoming_markers().len(), 1);
+}
+
+/// The markers of several trees download one at a time over the session,
+/// so hanging ones cannot take the client's block permits; the one whose
+/// download waits holds no turn (D153).
+#[tokio::test]
+async fn markers_of_several_trees_download_one_at_a_time() {
+    let backend = marker_drive().await;
+    upload_marker(&backend, "m1", &body("m1")).await;
+    let limits = crate::limits::SessionLimits::new(&config());
+    let mut engines = Vec::new();
+    for n in 0..3 {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = format!("dev-{n}");
+        let mut options =
+            EngineOptions::in_dir(dir.path(), config(), test_device(&name), fixed_clock());
+        options.cache.disk_bytes = 1 << 20;
+        options.limits = Some(Arc::clone(&limits));
+        let opened = Engine::open(Arc::new(backend.clone()), options).await;
+        let engine = opened.expect("engine").0;
+        engine.gate.set_interval(Duration::ZERO);
+        engine.ensure_listed(ROOT_INO).await.expect("list");
+        engines.push((engine, dir));
+    }
+    // A second per byte: more than a minute for a marker.
+    backend.set_profile(pdmount_backend::fake::NetProfile {
+        down_bytes_per_sec: Some(1),
+        ..Default::default()
+    });
+    backend.take_peak_block_fetches();
+    tokio::time::pause();
+    let scans: Vec<_> = engines
+        .iter()
+        .map(|(engine, _)| {
+            let engine = Arc::clone(engine);
+            tokio::spawn(async move { engine.scan_markers().await })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(backend.block_pages_listed(), 1, "one drive, one listing");
+    let peak = backend.take_peak_block_fetches();
+    assert_eq!(peak, 1, "downloads at once");
+    let turn = limits.gate.background_patient(Duration::ZERO);
+    let turn = tokio::time::timeout(Duration::from_secs(1), turn).await;
+    drop(turn.expect("a marker's download holds a turn"));
+    for scan in scans {
+        scan.await.expect("join").expect("scan");
+    }
+    assert_eq!(backend.take_peak_block_fetches(), 1, "one at a time");
+    for (engine, _) in &engines {
+        assert_eq!(engine.incoming_markers().len(), 1);
+    }
+}
+
+/// The listing of a marker's block is asked for in its turn, and the
+/// download asks for nothing more (D153).
+#[tokio::test]
+async fn a_markers_block_page_is_listed_in_its_turn() {
+    let backend = marker_drive().await;
+    upload_marker(&backend, "m1", &body("m1")).await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let engine = reader(&backend, dir.path()).await;
+    tokio::time::pause();
+    // A second each: the block sizes, the block's page, the block.
+    backend.set_latency(Duration::from_secs(1));
+    let scan = tokio::spawn({
+        let engine = Arc::clone(&engine);
+        async move { engine.scan_markers().await }
+    });
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(backend.block_pages_listed(), 0, "the listing is under way");
+    let turn = engine.gate.background_patient(Duration::ZERO);
+    let turn = tokio::time::timeout(Duration::from_secs(5), turn).await;
+    drop(turn.expect("the marker's read holds its turn"));
+    assert_eq!(backend.block_pages_listed(), 1, "listed outside the turn");
+    assert!(!scan.is_finished(), "the download is left");
+    scan.await.expect("join").expect("scan");
+    assert_eq!(engine.incoming_markers().len(), 1);
+    assert_eq!(backend.block_pages_listed(), 1);
+}
+
 /// A marker whose `time` no clock can hold is ignored, the others are read,
 /// and nothing panics, also after a restart (V-8).
 #[tokio::test]

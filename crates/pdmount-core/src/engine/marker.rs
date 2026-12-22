@@ -860,7 +860,12 @@ impl Engine {
     }
 
     /// Fetches and checks one marker: its size is checked against the
-    /// listing first, and the fetch cannot return more than the cap.
+    /// listing first, and the fetch cannot return more than the cap. The
+    /// block list and the block's storage URL are asked for in a background
+    /// turn, the block downloaded after it, so a slow download holds up no
+    /// other background work but the session's other markers: one downloads
+    /// at a time, so that those of several trees cannot take all of the
+    /// client's block permits (D033, D153).
     async fn fetch_marker(
         &self,
         device_id: &str,
@@ -872,15 +877,27 @@ impl Engine {
             return Err(FetchError::Marker(MarkerError::TooLarge));
         }
         let rev = rev.ok_or(FetchError::Marker(MarkerError::Blocks))?;
-        let _turn = self.gate.background().await;
-        let blocks = self.backend.blocks(link, rev).await?;
-        if blocks.len() != 1 {
-            return Err(FetchError::Marker(MarkerError::Blocks));
-        }
+        let index = {
+            let _turn = self.gate.background().await;
+            let blocks = self.backend.blocks(link, rev).await?;
+            let [block] = blocks.as_slice() else {
+                return Err(FetchError::Marker(MarkerError::Blocks));
+            };
+            match self.backend.locate_block(link, rev, block.index).await {
+                Ok(()) => block.index,
+                // A listing its manifest does not back will not change.
+                Err(BackendError::Integrity(error)) => {
+                    return Err(FetchError::Marker(MarkerError::Invalid(error)));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         let mut buf = vec![0; MAX_MARKER_BYTES];
+        let markers = &self.limits.markers;
+        let downloading = markers.acquire().await.expect("never closed");
         let len = match self
             .backend
-            .fetch_block_into(link, rev, blocks[0].index, &mut buf)
+            .fetch_block_into(link, rev, index, &mut buf)
             .await
         {
             Ok(len) => len,
@@ -890,6 +907,7 @@ impl Engine {
             }
             Err(error) => return Err(error.into()),
         };
+        drop(downloading);
         parse(device_id, &buf[..len]).map_err(FetchError::Marker)
     }
 

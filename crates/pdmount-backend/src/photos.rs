@@ -43,6 +43,32 @@ pub struct ThumbnailRef {
     pub size: u64,
 }
 
+/// Where a thumbnail is downloaded from: its storage URL and the token that
+/// opens it, which expires (30 minutes after it was issued, docs/sdk-patches.md,
+/// P2). Only the backend that made it reads it. `Debug` shows the token's
+/// length only (P16): a token lets anyone holding it fetch the blob.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ThumbnailUrl {
+    pub(crate) url: String,
+    pub(crate) token: String,
+}
+
+impl std::fmt::Debug for ThumbnailUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ThumbnailUrl")
+            .field("url", &self.url)
+            .field("token", &format_args!("<{} bytes>", self.token.len()))
+            .finish()
+    }
+}
+
+/// A thumbnail with the URL the server gave for it; `None`: it listed none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocatedThumbnail {
+    pub thumbnail: ThumbnailRef,
+    pub url: Option<ThumbnailUrl>,
+}
+
 /// Tags of a photo (`PhotoTag`, `sdk/node/photo.rs`).
 pub mod tag {
     pub const FAVORITE: u8 = 0;
@@ -113,14 +139,24 @@ pub trait Photos: Send + Sync + 'static {
         revision: &RevisionId,
     ) -> Result<Option<ThumbnailRef>>;
 
-    /// Downloads and decrypts `thumbnails` (at most [`THUMBNAIL_BATCH`]):
-    /// their storage URLs in one request, then each one, whose SHA-256 must
-    /// be its `digest` before it is decrypted. One result per thumbnail, in
-    /// order: its decrypted bytes, or why not (`Integrity` for a digest
-    /// that differs or more than [`MAX_THUMBNAIL_BYTES`]).
-    async fn fetch_thumbnails(
+    /// The storage URLs of `thumbnails` (at most [`THUMBNAIL_BATCH`]), in
+    /// one request; in order, one per thumbnail. Apart from the downloads,
+    /// so that a background turn covers the request alone (D153).
+    async fn locate_thumbnails(
         &self,
         volume: &str,
         thumbnails: &[ThumbnailRef],
+    ) -> Result<Vec<LocatedThumbnail>>;
+
+    /// Downloads and decrypts `thumbnails`, each of which must have its
+    /// `digest` as SHA-256 before it is decrypted. One result per thumbnail,
+    /// in order: its decrypted bytes, or why not. Permanent: `Integrity`
+    /// for a digest that differs or more than [`MAX_THUMBNAIL_BYTES`],
+    /// `NotFound` for one without a URL. Not permanent: a URL the storage
+    /// refuses, which may have expired since [`Photos::locate_thumbnails`].
+    async fn fetch_thumbnails(
+        &self,
+        volume: &str,
+        thumbnails: &[LocatedThumbnail],
     ) -> Result<Vec<Result<Bytes>>>;
 }

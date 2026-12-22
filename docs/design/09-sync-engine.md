@@ -116,7 +116,8 @@ next mount refreshes again. A refresh asked for while one runs makes it run once
 cursor may have missed changes. A failed pass is retried after 30 s. A pass whose listing of the tree's root fails with
 `NotFound` or `PermissionDenied` (a revoked share) ends the task instead, with no cursor stored (`events_refreshing` stays
 true); the daemon removes such a tree. The task is one of the engine's background tasks: a stop ends it, and none starts
-after one (D120). The refresh listings take plain background turns; the sync's own steps take patient ones (05-low-latency.md §5.3).
+after one (D120). The refresh listings take plain background turns; the sync's own steps take patient ones, which go
+first (05-low-latency.md §5.3, D152), so a refresh waits while a backlog of events is applied.
 
 ## 9.5 Kernel invalidation
 

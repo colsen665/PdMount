@@ -20,7 +20,8 @@
     times 1, 1, 2, 3, 5, 8, 13 (`cs/client/js/src/internal/events/eventScheduler.ts:1-2`, `eventManager.ts:4,132`).
 - **Decision:**
   - Transfer limits stay slightly below the official SDKs (the user's choice): at most 5 block downloads in flight over
-    all priorities, one below C#'s 6, with readahead 2 and prefetch 1 within them so interactive reads keep at least 2.
+    all priorities, one below C#'s 6, with readahead 2 and prefetch 1 within them so interactive reads keep at least 2
+    [since D111: 1 while a scan download runs too].
     Uploads go one file at a time with up to 6 blocks (the community SDK's fixed default, the same as C#); when P7's
     file limit is used (M4), files stay below 5 and blocks below 6.
   - Event-based sync is brought forward from M3 (TODO.md M2.10) and done before the real-account matrix. Once a stored

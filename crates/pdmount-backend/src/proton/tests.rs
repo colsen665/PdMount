@@ -816,6 +816,72 @@ fn a_block_missing_after_its_refresh_is_an_integrity_error() {
     assert!(matches!(map_error(raw), BackendError::Other(_)));
 }
 
+/// A thumbnail's URL that the storage refuses may have expired while the
+/// batch waited for a download slot: not permanent, so the photo is tried
+/// again (D153). What is wrong with the thumbnail itself stays permanent.
+#[tokio::test]
+async fn a_refused_thumbnail_url_is_not_permanent() {
+    use sha2::Digest;
+    let (url, _) = serve(vec![
+        answer("404 Not Found", b"gone"),
+        answer("422 Unprocessable Content", b"expired"),
+        answer("200 OK", b"other bytes"),
+    ])
+    .await;
+    let session = offline::session_at("s", &url);
+    let drive = offline::drive(&session);
+    let wanted = |size| ThumbnailRef {
+        link: LinkId::new("photo"),
+        revision: RevisionId::new("rev"),
+        id: "thumb".into(),
+        digest: sha2::Sha256::digest(b"the signed bytes").to_vec(),
+        size,
+    };
+    let target = ThumbnailUrl {
+        url: format!("{url}blob"),
+        token: "secret-token".into(),
+    };
+    for status in ["404", "422"] {
+        let error = download_thumbnail(&drive, "volume", &wanted(16), &target)
+            .await
+            .expect_err("refused");
+        assert!(!error.is_permanent(), "{error:?}");
+        let text = error.to_string();
+        assert!(text.contains(status), "{text}");
+        assert!(!text.contains("secret-token"), "{text}");
+    }
+    // Other bytes than the signed ones, and a size no thumbnail has.
+    for size in [16, MAX_THUMBNAIL_BYTES as u64 + 1] {
+        let error = download_thumbnail(&drive, "volume", &wanted(size), &target)
+            .await
+            .expect_err("not the thumbnail");
+        assert!(matches!(error, BackendError::Integrity(_)), "{error:?}");
+        assert!(error.is_permanent());
+    }
+}
+
+/// `Debug` of a located thumbnail shows its storage token's length only
+/// (P16, M7.0.2).
+#[test]
+fn a_thumbnails_token_is_not_in_debug_output() {
+    let located = LocatedThumbnail {
+        thumbnail: ThumbnailRef {
+            link: LinkId::new("photo"),
+            revision: RevisionId::new("rev"),
+            id: "thumb".into(),
+            digest: vec![1],
+            size: 1,
+        },
+        url: Some(ThumbnailUrl {
+            url: "https://storage/blob".into(),
+            token: "secret-token".into(),
+        }),
+    };
+    let shown = format!("{located:?} {located:#?}");
+    assert!(!shown.contains("secret-token"), "{shown}");
+    assert!(shown.contains("<12 bytes>"), "{shown}");
+}
+
 #[test]
 fn integrity_and_unknown_errors_are_classified() {
     let integrity: anyhow::Error = DataIntegrityException::new("hash mismatch").into();

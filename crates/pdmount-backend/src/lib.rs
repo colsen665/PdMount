@@ -597,6 +597,26 @@ pub trait Backend: Send + Sync + 'static {
     /// Block layout of a revision.
     async fn blocks(&self, file: &LinkId, revision: &RevisionId) -> Result<Vec<BlockInfo>>;
 
+    /// One step of the metadata requests that a following
+    /// [`Backend::fetch_block_into`] of the block would make, at most one page
+    /// of the block listing with the storage URLs: the block's own page,
+    /// else one the manifest still lacks; once every hash is known, the
+    /// manifest's verification too. A listing of one page takes one call, a
+    /// longer one a call per page; a block [`Backend::block_located`] takes
+    /// none. For background work, whose metadata requests belong in a turn,
+    /// one call per turn, and its download after it (D153, D155). No
+    /// default: a wrapper that forgot to forward it would move the listing
+    /// out of the turn unnoticed.
+    async fn locate_block(&self, file: &LinkId, revision: &RevisionId, index: u32) -> Result<()>;
+
+    /// Whether a [`Backend::fetch_block_into`] of the block would make no
+    /// metadata request, now and after a short wait for its download slot:
+    /// its storage target listed less than 8 of its 10 minutes ago and the
+    /// revision's manifest verified. Makes no request and never waits, so
+    /// background work asks it before it takes a turn for
+    /// [`Backend::locate_block`] (D155). No default, for the same reason.
+    fn block_located(&self, file: &LinkId, revision: &RevisionId, index: u32) -> bool;
+
     /// Verified plaintext of one block (1-based index) into `buf`, returning
     /// the block's length. A block longer than `buf` is an
     /// [`BackendError::Integrity`] error. The block cache reads through

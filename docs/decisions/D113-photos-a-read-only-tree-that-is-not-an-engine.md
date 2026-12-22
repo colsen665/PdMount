@@ -1,5 +1,5 @@
 # D113 — Photos: a read-only tree that is not an engine (`ReadOnlyTree`, `RoFs`) on the session's gate and bulk-read guard; folders in stages (timeline in PdMount's own types, read to its real end; names when a month is opened, in batches of 50, a user's request fetching its batch; events with a cursor that always moves and `pending`); its own `photos` table; Live Photos' videos beside their photo. Backends: degraded is not absent (`get_nodes_checked`, `shared_listing`), one session per Photos call, tasks restarted after a panic
-- **Status:** accepted
+- **Status:** accepted; amended by D152 (the event pass's turns go before waiting guesses)
 - **Decided by:** user
 - **Date:** 2026-11-15; consolidated 2026-11-17
 - **Context:** M5.13 (`docs/plans/m5.md`, "M5.11–M5.13") mounts Photos read-only (D080) as a virtual tree with folders in

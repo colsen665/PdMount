@@ -1,5 +1,5 @@
 # D111 — Bulk-read guard: one per session over all trees; 10 different files opened within 5 s begin a scan, an open after which at most one was opened within the window ends it; the first 8 MiB read through a handle opened during a scan are scan reads: one download at a time over the session, starts 100 ms apart, none while a user's request is in flight, at most 20 s of waiting, no readahead; a user's read of the same block raises it to interactive; scan blocks fill at most 10 % of the disk cap, the oldest evicted first, and are forgotten when they leave the disk or another read downloads them; `[scan]` keys
-- **Status:** accepted
+- **Status:** accepted; amended by D153 (a scan read raises a queued prefetch download to the scan class, and its block then counts as a scan block)
 - **Decided by:** user
 - **Date:** 2026-11-15; consolidated 2026-11-17
 - **Context:** D081 fixes the shape of the guard and leaves the thresholds to M5.9's measurements; M5.9's desktop part was

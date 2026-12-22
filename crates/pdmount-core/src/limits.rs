@@ -6,8 +6,9 @@
 //! official SDKs bound transfers per client. A daemon has one session and one
 //! drive client for all its trees (`ProtonBackend::tree`), so what PdMount
 //! counts itself is counted per session too: the block download permits of
-//! every tree's [`BlockCache`](crate::cache::BlockCache), the uploads of every
-//! tree's journal (`upload.concurrency`), and the background turns of D027.
+//! every tree's [`BlockCache`](crate::cache::BlockCache), the download of
+//! every tree's pending markers, the uploads of every tree's journal
+//! (`upload.concurrency`), and the background turns of D027.
 //! An engine or Photos tree opened without one makes its own, which is a
 //! tree alone as before.
 
@@ -26,6 +27,10 @@ pub(crate) const BACKGROUND_INTERVAL: Duration = Duration::from_millis(500);
 pub struct SessionLimits {
     /// Block downloads in flight, per priority and in total (D033).
     pub(crate) downloads: Arc<DownloadSlots>,
+    /// Blocks of pending markers downloading: one (D153). Apart from
+    /// `downloads`, so that a marker does not wait behind pins and prefetch.
+    /// Taken after the marker's turn ended and held for the download only.
+    pub(crate) markers: Semaphore,
     /// Files uploading at once: `upload.concurrency` (D058).
     pub(crate) uploads: Arc<Semaphore>,
     /// Background turns: one at a time, spaced, and none while a request a
@@ -38,6 +43,7 @@ impl SessionLimits {
     pub fn new(config: &Config) -> Arc<Self> {
         Arc::new(Self {
             downloads: Arc::new(DownloadSlots::new()),
+            markers: Semaphore::new(1),
             uploads: Arc::new(Semaphore::new(config.upload.concurrency.max(1) as usize)),
             gate: Arc::new(Gate::new(BACKGROUND_INTERVAL)),
         })

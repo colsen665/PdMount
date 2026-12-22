@@ -298,7 +298,25 @@ impl Engine {
         let Some(staged) = self.staged_entry(ino) else {
             return Ok(());
         };
+        self.materialize_into(ino, &staged, blocks, priority).await
+    }
+
+    /// [`Engine::materialize`] into `staged` only: it stops, `Ok`, once
+    /// `staged` is no longer `ino`'s staging, before the next block's read,
+    /// and never reads a newer staging's base (D155: a local-only file's
+    /// fetch located its own base's blocks, not those of a staging that
+    /// replaced it).
+    pub(super) async fn materialize_into(
+        &self,
+        ino: Ino,
+        staged: &Arc<StagingLock>,
+        blocks: &[u64],
+        priority: Priority,
+    ) -> Result<()> {
         for &index in blocks {
+            if !self.is_current_staging(ino, staged) {
+                return Ok(());
+            }
             let (base, range) = {
                 let staged = staged.lock();
                 (staged.base().cloned(), staged.base_range(index))
@@ -310,7 +328,7 @@ impl Engine {
                 .read_revision(&base, start, end - start, priority)
                 .await?;
             let mut guard = staged.lock();
-            if !self.is_current_staging(ino, &staged) {
+            if !self.is_current_staging(ino, staged) {
                 return Ok(());
             }
             guard.materialize(index, &base, &data)?;

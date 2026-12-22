@@ -39,9 +39,9 @@ A task agent with a brief reads `docs/agent-brief.md`, its task section and the 
 | `docs/agent-brief.md` | What every task agent reads first: rules, CI, standing notes, finish and report (D147) |
 | `docs/testing.md` | Test tools: commands and pitfalls |
 | `docs/plans/m3.md` … `m7.md` | Milestone task specifications; status in `TODO.md` |
-| `docs/plans/doc-structure.md` | Documentation and code structure for task agents (D147): tasks DS.1–DS.12 |
+| `docs/plans/doc-structure.md`, `ci-speed.md` | Tasks DS.1–DS.12 (D147); CI.1–CI.4 |
 | `docs/security/` | Threat model (D070) and security review reports (`<date>-review/`) |
-| `docs/reports/` | Reports with Mermaid diagrams (`m6.0.11-request-flow.md`, D135) |
+| `docs/reports/` | Reports: request flow with diagrams (`m6.0.11-request-flow.md`, D135), waits of the `second` runs (`ci3-second-waits.md`) |
 
 ## Rules
 
@@ -119,13 +119,14 @@ never copy a value into a tracked file or commit.**
 
 | Key | Meaning |
 |---|---|
-| `PDMOUNT_SSH_KEY`, `PDMOUNT_FORK_SSH_KEY` | Push SSH keys: this repo (`core.sshCommand`), the fork |
+| `PDMOUNT_SSH_KEY`, `PDMOUNT_FORK_SSH_KEY` | Push SSH keys: repo (`core.sshCommand`), fork |
 | `PDMOUNT_FORK_CHECKOUT` | SDK fork's working copy (`<working copy>`) |
 | `PDMOUNT_CS_SDK` | Official SDK checkout (`<official SDK checkout>`) |
 | `FSX`, `PJDFSTEST` | For `tests/fsx.sh`, `tests/pjdfstest.sh` (`<tools dir>`) |
 | `PDMOUNT_WRITE_SHARE` | Editor share for M5.14a's writes under `pdmount-test/` (D028 amended) |
-| `PDMOUNT_TARGET_SEED` | Seed of new worktrees' `target/` (`scripts/seed-target.sh`, D147), or `none`; asked when missing |
-| `PDMOUNT_TARGET_MAX_GB` | Size above which a `target/` is cleaned, after asking (`docs/multi-task-runs.md` §8); asked when missing |
+| `PDMOUNT_TARGET_SEED` | Seed of new worktrees' `target/` (`scripts/seed-target.sh`, D147), or `none` |
+| `PDMOUNT_TARGET_MAX_GB` | `target/` size above which a clean is offered (`docs/multi-task-runs.md` §8) |
+| `PDMOUNT_CI_TMP` | Parent of the CI's `TMPDIR` (CI.4) |
 
 ## Environment (verified 2026-10-19)
 
@@ -135,8 +136,8 @@ user (a sandbox user) has no session bus or display: no keyring (pass `--force-f
 
 ## Commands
 
-- `scripts/ci.sh [--quick]`: local CI (fmt, clippy, tests, build, scenarios; full: 1 h); logs in `target/ci/`,
-  `--verbose` streams. Which: Git, "Which CI"; more: `docs/agent-brief.md`, "CI".
+- `scripts/ci.sh [--quick] [--lanes <n>]`: local CI (fmt, clippy, tests, build, scenarios in lanes; full: 12 min);
+  logs in `target/ci/`, `--verbose` streams. Which: Git, "Which CI"; more: `docs/agent-brief.md`, "CI".
 - `cargo test --workspace` / `cargo test -p pdmount-backend fake`: tests only. Scenario scripts, `fake …` commands,
   benchmarks, probes, pjdfstest, fsx, `scripts/repro/*`: `docs/testing.md`, "Commands".
 - `cargo run -p pdmount -- doctor | status | login [--browser|--no-browser] | logout`, with `--profile <name>` and, as the

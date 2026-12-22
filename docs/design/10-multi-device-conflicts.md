@@ -113,7 +113,11 @@ gone (`NotFound`) is settled like any vanished node (§10.5).
 A clash whose local node leaves the name before it uploads (unlinked, or renamed away) has its folder listed again in
 the background, so the hidden remote node appears (D046). The relist queue is kept in the store (`meta` key `relist`)
 from the change that asks for a listing until a listing of that folder succeeds; at start, the folders it names that are
-still listed are listed again, so a stop or crash in between hides nothing (D069).
+still listed are listed again, so a stop or crash in between hides nothing (D069). The journal counts these listings,
+a merged folder's and that of a folder that received a node moved remotely (§10.5), from the request until the listing
+ends, fails or is aborted; the property tests' quiescence waits for none to run, and for no refresh (09-sync-engine.md
+§9.4), D154. Prefetch's listings (05-low-latency.md §5.3) are not counted: they list only folders never listed,
+which any lookup lists itself.
 
 ## 10.7 Conflict names
 

@@ -73,14 +73,14 @@ Agents run with `isolation: worktree` and the model of the plan's Model column. 
 
 - Agents run the quick CI. The orchestrator runs the full `scripts/ci.sh` on the integration tip once per wave or
   batch of waves, after fast-forwarding the main worktree to it, as D084 requires for `[full]` tasks and before anything
-  is pushed. One full run covers every task merged so far; per-task full runs in the agents would cost about an hour
+  is pushed. One full run covers every task merged so far; per-task full runs in the agents would cost about 12 minutes
   each and the merged result still needs its own run.
 - `scripts/ci.sh` runs every step and reports all failures at the end (D098), so a failing unit test no longer hides the
   scenarios; use `--fail-fast` only for quick loops.
-- Concurrent runs in different worktrees are safe (one `SCENARIO_ROOT` per checkout, locked), but load makes
-  timing-sensitive tests flaky. A failure in a test the task did not touch: rerun it once. If it fails again or recurs,
-  give it to a fix agent that reproduces it under load and fixes the cause; never loosen the assertion. Record what was
-  seen in `TODO.md` Known gaps until it is fixed.
+- Concurrent runs in different worktrees are safe (one locked root per scenario lane and checkout, D098 amended), but
+  load makes timing-sensitive tests flaky. A failure in a test the task did not touch: rerun it once. If it fails
+  again or recurs, give it to a fix agent that reproduces it under load and fixes the cause; never loosen the
+  assertion. Record what was seen in `TODO.md` Known gaps until it is fixed.
 
 ## 6. Cross-task review
 
@@ -122,8 +122,9 @@ Then the final full CI, on the tip that includes the last round's fixes.
   integration worktree and branch.
 - A seeded `target/` goes with its worktree (`git worktree remove` deletes it; its reflinked blocks are freed once
   no copy uses them).
-- Remove `/dev/shm/pdmount-ci-*` of removed worktrees when nothing is mounted under them (each holds its `.lock`; older
-  runs left a `pdmount-ci-*.lock` beside it, removed too).
+- Remove `/dev/shm/pdmount-ci-*` of removed worktrees when nothing is mounted under them (the lane roots
+  `pdmount-ci-<n>-lane-<name>`, and the single roots `pdmount-ci-<n>` of runs before the lanes; each holds its `.lock`;
+  older runs left a `pdmount-ci-*.lock` beside it, removed too).
 - Report the sizes of the `target/` directories left (the main checkout's, the integration worktree's). When one is
   above `PDMOUNT_TARGET_MAX_GB` (`.pdmount-local.env`; asked for when missing, like the seed), ask the user before a
   `cargo clean`. The main checkout's `target/` is the seed (`PDMOUNT_TARGET_SEED`): clean it only between runs and

@@ -45,7 +45,9 @@ impl Engine {
     }
 
     /// Listing and small-file prefetch (docs/design/05-low-latency.md §5.3) for a directory the user
-    /// opened. Runs once per directory per mount.
+    /// opened. Runs once per directory per mount. One file after the other:
+    /// its metadata in a background turn ([`Engine::prefetch_layout`]), then
+    /// its blocks without one ([`Engine::prefetch_blocks`], D153).
     pub(super) fn prefetch_dir(self: &Arc<Self>, dir: Ino) {
         if !self.prefetched_dirs.lock().insert(dir) {
             return;
@@ -71,7 +73,7 @@ impl Engine {
                         },
                     ) if child.size > 0 && child.size <= small && child.size <= budget => {
                         budget -= child.size;
-                        files.push((link.clone(), rev.clone(), child.size));
+                        files.push((child.ino, link.clone(), rev.clone(), child.size));
                     }
                     _ => {}
                 }
@@ -83,9 +85,20 @@ impl Engine {
         }
         let this = Arc::clone(self);
         self.runtime.spawn(async move {
-            for (link, rev, size) in files {
-                let _turn = this.gate.background().await;
-                if let Err(error) = this.prefetch_file(&link, &rev, size).await {
+            for (ino, link, rev, size) in files {
+                // No turn for a file that needs no request (D152).
+                let wanted = || this.prefetch_wanted(ino, &link, &rev, size);
+                let Some(turn) = this.gate.background_if(wanted).await else {
+                    tokio::task::yield_now().await;
+                    continue;
+                };
+                let layout = this.prefetch_layout(&link, &rev, size).await;
+                drop(turn);
+                let fetched = match layout {
+                    Ok(layout) => this.prefetch_blocks(ino, &link, &rev, size, &layout).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = fetched {
                     tracing::debug!(%error, "small-file prefetch failed");
                 }
             }
@@ -95,21 +108,87 @@ impl Engine {
         });
     }
 
-    pub(super) async fn prefetch_file(
+    /// Whether prefetching `ino`'s revision takes a request: the file is
+    /// still there with that revision as its content, and its block list or
+    /// one of its blocks is not here. Reads the tree, the store and the
+    /// cache's index, one after the other; counts nothing.
+    fn prefetch_wanted(&self, ino: Ino, link: &LinkId, rev: &RevisionId, size: u64) -> bool {
+        let current = self.tree.read().get(ino).is_some_and(|node| {
+            node.attached
+                && matches!(
+                    &node.content,
+                    Content::Remote { link: l, rev: Some(r) } if l == link && r == rev
+                )
+        });
+        current
+            && self
+                .cache
+                .layout_local(link, rev, size)
+                .is_none_or(|layout| {
+                    layout
+                        .blocks
+                        .iter()
+                        .any(|span| !self.cache.contains(&BlockKey::new(link, rev, span.index)))
+                })
+    }
+
+    /// What a small file's download needs to know, all in its turn: the
+    /// layout, and the first missing block's page of the block listing with
+    /// the storage URLs, which the download would list otherwise (D153). Of
+    /// a file of more blocks than a page holds
+    /// ([`pdmount_backend::block_lists::BLOCK_PAGE_SIZE`]; only with a
+    /// raised `prefetch_small_files`), the downloads list the other pages.
+    async fn prefetch_layout(
         &self,
         link: &LinkId,
         rev: &RevisionId,
         size: u64,
-    ) -> Result<()> {
+    ) -> Result<Arc<Layout>> {
         let layout = self.cache.layout(link, rev, size).await?;
+        let missing = layout
+            .blocks
+            .iter()
+            .map(|span| BlockKey::new(link, rev, span.index))
+            .find(|key| !self.cache.contains(key));
+        if let Some(key) = missing {
+            self.cache.locate(&key).await?;
+        }
+        Ok(layout)
+    }
+
+    /// Downloads what is missing of a small file, after its turn: the turn
+    /// must not cover a download or the wait for the prefetch slot, which
+    /// every tree's event sync would wait for (D153). Each block waits until
+    /// no request of a user is in flight, holding neither a turn nor a
+    /// slot, and is fetched only if the file still needs it then. A request
+    /// that starts later may overlap with the download or its wait for the
+    /// slot. A block whose storage URL expired meanwhile (10 min) is listed
+    /// again by its download.
+    async fn prefetch_blocks(
+        &self,
+        ino: Ino,
+        link: &LinkId,
+        rev: &RevisionId,
+        size: u64,
+        layout: &Layout,
+    ) -> Result<()> {
         for span in &layout.blocks {
+            self.gate.quiet().await;
+            if !self.prefetch_wanted(ino, link, rev, size) {
+                break;
+            }
             let key = BlockKey::new(link, rev, span.index);
-            self.cache.get(&key, span.len, Priority::Prefetch).await?;
+            if !self.cache.contains(&key) {
+                self.cache.get(&key, span.len, Priority::Prefetch).await?;
+            }
         }
         Ok(())
     }
 
-    /// Lists subdirectories to depth 2, at most 32 listings.
+    /// Lists subdirectories to depth 2, at most 32 listings. A directory
+    /// that is gone or was listed meanwhile takes no turn and does not count
+    /// (D152); the walk goes on below a listed one. It ends: each directory
+    /// is visited once, and only those at depth 1 add others.
     pub(super) async fn prefetch_listings(self: Arc<Self>, subdirs: Vec<Ino>) {
         let mut queue: std::collections::VecDeque<(Ino, u32)> =
             subdirs.into_iter().map(|d| (d, 1)).collect();
@@ -118,13 +197,21 @@ impl Engine {
             if done >= LISTING_PREFETCH_LIMIT {
                 break;
             }
-            let turn = self.gate.background().await;
-            let result = self.ensure_listed_now(dir).await;
-            drop(turn);
-            done += 1;
-            if let Err(error) = result {
-                tracing::debug!(dir, %error, "listing prefetch failed");
-                continue;
+            let unlisted = || {
+                let tree = self.tree.read();
+                tree.get(dir)
+                    .is_some_and(|node| node.attached && node.is_dir() && !node.listed)
+            };
+            if let Some(turn) = self.gate.background_if(unlisted).await {
+                let result = self.ensure_listed_now(dir).await;
+                drop(turn);
+                done += 1;
+                if let Err(error) = result {
+                    tracing::debug!(dir, %error, "listing prefetch failed");
+                    continue;
+                }
+            } else {
+                tokio::task::yield_now().await;
             }
             if depth < 2 {
                 let tree = self.tree.read();

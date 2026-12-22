@@ -5,6 +5,7 @@
 use super::model::{Month, Node, Photo, PhotoMeta, month_name, year_name};
 use super::{NAME_BATCH, PhotosTree, rows};
 use crate::errors::{CoreError, Result};
+use crate::events::EVENT_PATIENCE;
 use crate::gate::Turn;
 use crate::health::Connectivity;
 use crate::metrics::check_not_hot;
@@ -52,6 +53,17 @@ const RESTART_DELAY: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
+
+/// What a request is for, which decides its turn of the session's gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Work {
+    /// Names, `signatures check`: after all that is more urgent.
+    Guess,
+    /// A pass over the volume's events: like an engine's event sync, it
+    /// waits for user requests at most [`EVENT_PATIENCE`] and goes before
+    /// the waiting guesses (D120, D152).
+    Events,
+}
 
 /// A timeline read under way, kept across failures: the next attempt goes
 /// on from the last page read, with the cursor taken at the start (D119).
@@ -146,6 +158,14 @@ impl PhotosTree {
                 }
             };
             tokio::time::sleep(delay).await;
+        }
+    }
+
+    /// A background turn for `work`.
+    async fn turn(&self, work: Work) -> Turn<'_> {
+        match work {
+            Work::Guess => self.gate.background().await,
+            Work::Events => self.gate.background_patient(EVENT_PATIENCE).await,
         }
     }
 
@@ -368,14 +388,19 @@ impl PhotosTree {
         self.folders_changed(&months);
     }
 
+    /// [`PhotosTree::read_nodes`] as background work nobody waits for.
+    pub(super) async fn fetch_nodes(&self, links: &[LinkId]) -> Result<()> {
+        self.read_nodes(links, Work::Guess).await
+    }
+
     /// Reads the nodes of `links` (a request per [`NAME_BATCH`], one
     /// background turn each) and sets their names, sizes and revisions; a
     /// link the server no longer has, or has trashed, goes; one it cannot
     /// decrypt stays as it was ([`PhotosTree::apply_nodes`]).
-    pub(super) async fn fetch_nodes(&self, links: &[LinkId]) -> Result<()> {
+    async fn read_nodes(&self, links: &[LinkId], work: Work) -> Result<()> {
         for batch in links.chunks(NAME_BATCH) {
             let nodes = {
-                let _turn = self.gate.background().await;
+                let _turn = self.turn(work).await;
                 check_not_hot(&self.metrics, "get_nodes");
                 self.backend.get_nodes_checked(batch).await?
             };
@@ -464,6 +489,8 @@ impl PhotosTree {
     /// Reads the volume's events from the cursor to their end, then tries
     /// the links whose events wait again. The cursor always moves past a
     /// page: what of it cannot be applied now waits in `pending` (D119).
+    /// Its requests go before the waiting guesses ([`Work::Events`]); a
+    /// whole timeline read it has to start does not.
     pub(super) async fn poll_events(&self) -> Result<()> {
         let stored = self.cursor.lock().clone();
         let mut since = match stored {
@@ -477,7 +504,7 @@ impl PhotosTree {
         let mut waited = self.pending.lock().clone();
         loop {
             let page = {
-                let _turn = self.gate.background().await;
+                let _turn = self.turn(Work::Events).await;
                 check_not_hot(&self.metrics, "poll_events");
                 self.backend.poll_events(&since).await?
             };
@@ -574,7 +601,7 @@ impl PhotosTree {
             }
         }
         let mut retry = Vec::new();
-        if let Err(error) = self.fetch_nodes(&changed).await {
+        if let Err(error) = self.read_nodes(&changed, Work::Events).await {
             tracing::warn!(%error, photos = changed.len(), "photos: changed photos not read; tried again at the next poll");
             retry.extend(changed);
         }
@@ -594,13 +621,16 @@ impl PhotosTree {
     /// page is read, unless the last search beyond it is
     /// [`DEEP_SEARCH_INTERVAL`] old (D119). A link the whole timeline does
     /// not list is set aside as a stranger until its next event; the links
-    /// whose search could not finish come back, to wait in `pending`.
+    /// whose search could not finish come back, to wait in `pending`. Part of
+    /// an event pass, the search beyond the first page too: the pass reads
+    /// no further event meanwhile, so behind the guesses it would hold up
+    /// every later change (D152).
     async fn find_new(&self, links: Vec<LinkId>) -> Vec<LinkId> {
         let mut retry = Vec::new();
         let mut candidates: HashMap<LinkId, PhotoMeta> = HashMap::new();
         for batch in links.chunks(NAME_BATCH) {
             let nodes = {
-                let _turn = self.gate.background().await;
+                let _turn = self.turn(Work::Events).await;
                 check_not_hot(&self.metrics, "get_nodes");
                 self.backend.get_nodes_checked(batch).await
             };
@@ -650,7 +680,7 @@ impl PhotosTree {
         let mut complete = false;
         loop {
             let page = {
-                let _turn = self.gate.background().await;
+                let _turn = self.turn(Work::Events).await;
                 check_not_hot(&self.metrics, "timeline_page");
                 self.photos
                     .timeline_page(&self.volume, after.as_ref())

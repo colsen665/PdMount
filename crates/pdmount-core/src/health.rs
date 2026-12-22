@@ -218,6 +218,16 @@ impl Backend for Monitored {
         self.seen(self.inner.blocks(file, revision).await)
     }
 
+    async fn locate_block(&self, file: &LinkId, revision: &RevisionId, index: u32) -> Result<()> {
+        self.allowed()?;
+        self.seen(self.inner.locate_block(file, revision, index).await)
+    }
+
+    /// No request: nothing to allow or to see.
+    fn block_located(&self, file: &LinkId, revision: &RevisionId, index: u32) -> bool {
+        self.inner.block_located(file, revision, index)
+    }
+
     async fn fetch_block(&self, file: &LinkId, revision: &RevisionId, index: u32) -> Result<Bytes> {
         self.allowed()?;
         self.seen(self.inner.fetch_block(file, revision, index).await)

@@ -19,10 +19,12 @@
 //!    (a photo; a video's thumbnail is checked by decryption alone, D135;
 //!    [`Photos::thumbnail_ref`]). Only
 //!    the 512 px thumbnail, never the 1920 px preview (D107).
-//! 3. **The thumbnails** of the batch: their URLs in one request, started
-//!    in one more turn, the downloads checked against the signed digests
-//!    ([`Photos::fetch_thumbnails`]), all in the session's prefetch download
-//!    slot; the turn is not held across the downloads (D120).
+//! 3. **The thumbnails** of the batch: their URLs in one request and one
+//!    more turn ([`Photos::locate_thumbnails`]); then, without a turn, the
+//!    wait for the session's prefetch download slot and in it the downloads,
+//!    checked against the signed digests ([`Photos::fetch_thumbnails`],
+//!    D153). A thumbnail whose URL expired during a long wait is tried again
+//!    at the month's next open.
 //! 4. **The PNGs**, off the runtime: the WebP decoded within bounds
 //!    ([`MAX_THUMBNAIL_BYTES`], then every frame's size from its own header
 //!    within [`MAX_SIDE`] and the canvas, [`frames`]), scaled down to each size
@@ -483,7 +485,8 @@ impl PhotosTree {
     }
 
     /// One batch: what is missing on disk, then each photo's reference (a
-    /// background turn each), the thumbnails (one more), and the PNGs.
+    /// background turn each), the thumbnails' URLs (one more), the
+    /// downloads (no turn, the prefetch slot), and the PNGs.
     pub(super) async fn thumbnail_batch(
         &self,
         thumbnailer: &Arc<Thumbnailer>,
@@ -536,16 +539,21 @@ impl PhotosTree {
             return Ok(());
         }
         let references: Vec<ThumbnailRef> = wanted.iter().map(|w| w.reference.clone()).collect();
+        let located = {
+            let _turn = self.gate.background().await;
+            check_not_hot(&self.metrics, "locate_thumbnails");
+            self.photos
+                .locate_thumbnails(&self.volume, &references)
+                .await?
+        };
         let fetched = {
             // The batch's downloads hold the session's prefetch download
-            // slot (D033); the turn paces the start of their URL request
-            // and is not held across the downloads (D120).
+            // slot (D033). The turn has ended: the wait for the slot can
+            // last minutes, and every tree's event sync would wait with it
+            // (D153).
             let _slot = self.cache.download_slot(Priority::Prefetch).await?;
-            drop(self.gate.background().await);
             check_not_hot(&self.metrics, "fetch_thumbnails");
-            self.photos
-                .fetch_thumbnails(&self.volume, &references)
-                .await?
+            self.photos.fetch_thumbnails(&self.volume, &located).await?
         };
         let mut work = Vec::new();
         for (wanted, result) in wanted.into_iter().zip(fetched) {
@@ -555,7 +563,8 @@ impl PhotosTree {
                 Err(error) if error.is_permanent() => {
                     thumbnailer.refuse(&reference.link, &reference.revision, &error.to_string());
                 }
-                // Tried again at the month's next open.
+                // Tried again at the month's next open; also one whose URL
+                // expired while the batch waited for the slot.
                 Err(error) => {
                     tracing::debug!(link = %reference.link, %error, "photos: a thumbnail's download failed");
                 }

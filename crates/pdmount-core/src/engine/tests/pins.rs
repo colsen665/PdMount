@@ -323,10 +323,165 @@ async fn pin_fetches_are_paced() {
     tokio::time::pause();
     engine.runtime().spawn(Arc::clone(&engine).run_pins());
     tokio::time::sleep(Duration::from_millis(1200)).await;
-    // Turns at most every 0.5 s, each one file with two calls (block list,
-    // block). Unpaced, all 20 files would be done.
+    // Turns at most every 0.5 s, each one file with three calls: the block
+    // sizes and the block's page in the turn, the block after it (D155; the
+    // page was listed by the download before). Unpaced, all 20 files would
+    // be done.
     let calls = engine.metrics().backend_calls.load(Ordering::Relaxed) - before;
-    assert!(calls == 6, "backend calls in 1.2 s: {calls}");
+    assert!(calls == 9, "backend calls in 1.2 s: {calls}");
+    assert_eq!(backend.block_pages_listed(), 3);
+}
+
+/// A tree with `/big`, a file of [`LONG_BLOCKS`] blocks, three pages of
+/// the block listing; downloads at `rate` bytes a second. Pinned, the pin
+/// task not started, the clock paused.
+async fn long_pinned(dir: &std::path::Path, rate: Option<u64>) -> (FakeBackend, Arc<Engine>) {
+    let backend = FakeBackend::new();
+    backend.set_block_size(LONG_BLOCK);
+    let root = backend.root().await.expect("root").link_id;
+    backend
+        .upload_new(&root, "big", UploadSource::Bytes(long_content()), meta())
+        .await
+        .expect("upload");
+    let (engine, _inval) = open(&backend, dir).await;
+    engine.ensure_listed(ROOT_INO).await.expect("list");
+    engine.pin_set("/big").await.expect("pin");
+    download_rate(&backend, rate);
+    tokio::time::pause();
+    (backend, engine)
+}
+
+/// A pinned file of several pages has each page listed, the manifest's walk
+/// over them included, in a background turn of its own, never while
+/// another holds the gate; the layout comes with the last. Its downloads
+/// then list nothing (D155).
+#[tokio::test]
+async fn a_long_pinned_file_lists_one_page_per_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (backend, engine) = long_pinned(dir.path(), None).await;
+    let held = hold_turn(&engine).await;
+    engine.runtime().spawn(Arc::clone(&engine).run_pins());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(backend.block_pages_listed(), 0, "the gate is held");
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(backend.block_pages_listed(), 1, "the block's own page");
+    // The manifest's next page waits for the gate as well.
+    let held = hold_turn(&engine).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(backend.block_pages_listed(), 1, "the gate is held");
+    assert_eq!(engine.cache_stats().blocks, 0);
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(backend.block_pages_listed(), 2, "one page a turn");
+    assert_eq!(
+        engine.cache_stats().blocks,
+        0,
+        "the manifest is not verified"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(backend.block_pages_listed(), 3);
+    blocks_cached(&engine, LONG_BLOCKS as u64, Duration::from_secs(10)).await;
+    assert_eq!(
+        backend.block_pages_listed(),
+        3,
+        "the downloads list nothing"
+    );
+}
+
+/// The downloads of blocks whose targets are fresh and whose manifest is
+/// verified take no turn: they go on while the test holds the gate (D155).
+#[tokio::test]
+async fn a_pinned_block_with_a_fresh_target_takes_no_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // A second a block.
+    let (backend, engine) = long_pinned(dir.path(), Some(LONG_BLOCK as u64)).await;
+    engine.runtime().spawn(Arc::clone(&engine).run_pins());
+    tokio::time::sleep(Duration::from_millis(1250)).await;
+    assert_eq!(backend.block_pages_listed(), 3);
+    let held = hold_turn(&engine).await;
+    blocks_cached(&engine, LONG_BLOCKS as u64, Duration::from_secs(120)).await;
+    assert_eq!(backend.block_pages_listed(), 3);
+    drop(held);
+}
+
+/// A target that expired before its block's download, behind 20 slow
+/// downloads, is listed again in a turn, not by the download: the downloads
+/// stop while the test holds the gate (D155). Its hashes need no new
+/// verification.
+#[tokio::test]
+async fn a_pinned_blocks_expired_target_is_located_again_in_a_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (backend, engine) = long_pinned(dir.path(), Some(SLOW_RATE)).await;
+    engine.runtime().spawn(Arc::clone(&engine).run_pins());
+    blocks_cached(&engine, 19, Duration::from_secs(19 * 25)).await;
+    assert_eq!(engine.cache_stats().blocks, 19, "block 20 downloads");
+    let held = hold_turn(&engine).await;
+    tokio::time::sleep(Duration::from_secs(200)).await;
+    assert_eq!(engine.cache_stats().blocks, 20, "block 21 waits for a turn");
+    assert_eq!(backend.block_pages_listed(), 3);
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(backend.block_pages_listed(), 4, "page 2 again");
+    // Page 2's blocks within 480 s of its new listing; page 3 again at
+    // block 41.
+    blocks_cached(&engine, LONG_BLOCKS as u64, Duration::from_secs(30 * 25)).await;
+    assert_eq!(backend.block_pages_listed(), 5);
+}
+
+/// Before a pinned file's first download, its pages wait for a gap in user
+/// requests: a user's request held in flight stops the manifest's walk, at
+/// its first page and between two (D110, D155).
+#[tokio::test]
+async fn a_pins_walk_before_its_first_download_waits_for_users() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (backend, engine) = long_pinned(dir.path(), None).await;
+    let user = engine.gate.foreground();
+    engine.runtime().spawn(Arc::clone(&engine).run_pins());
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(backend.block_pages_listed(), 0, "a user's request");
+    drop(user);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(backend.block_pages_listed(), 1, "the block's own page");
+    let user = engine.gate.foreground();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(backend.block_pages_listed(), 1, "a user's request");
+    assert_eq!(engine.cache_stats().blocks, 0);
+    drop(user);
+    blocks_cached(&engine, LONG_BLOCKS as u64, Duration::from_secs(10)).await;
+    assert_eq!(backend.block_pages_listed(), 3);
+}
+
+/// Once a pinned file's downloads have started, a page it lists again
+/// waits for a user's request at most `STARTED_PATIENCE` (2 s), then takes
+/// its turn: the pin finishes while the request stays in flight (D110's
+/// Q12, D155).
+#[tokio::test]
+async fn a_started_pins_pages_wait_for_users_at_most_their_patience() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (backend, engine) = long_pinned(dir.path(), Some(SLOW_RATE)).await;
+    engine.runtime().spawn(Arc::clone(&engine).run_pins());
+    blocks_cached(&engine, 19, Duration::from_secs(19 * 25)).await;
+    let user = engine.gate.foreground();
+    blocks_cached(&engine, 20, Duration::from_secs(30)).await;
+    assert_eq!(backend.block_pages_listed(), 3);
+    let waited = tokio::time::Instant::now();
+    let again = tokio::time::timeout(Duration::from_secs(5), async {
+        while backend.block_pages_listed() == 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    again.await.expect("page 2 again during the user's request");
+    let waited = waited.elapsed();
+    // Block 20 ended up to 100 ms before `blocks_cached` saw it; the spacing
+    // of turns is long past.
+    assert!(
+        waited >= Duration::from_millis(1900) && waited <= Duration::from_millis(2100),
+        "the patience: {waited:?}"
+    );
+    blocks_cached(&engine, LONG_BLOCKS as u64, Duration::from_secs(30 * 25)).await;
+    assert_eq!(backend.block_pages_listed(), 5, "page 3 again");
+    drop(user);
 }
 
 #[tokio::test]

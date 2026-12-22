@@ -11,7 +11,7 @@ use crate::cache::Priority;
 use crate::config::MetaRevisionPolicy;
 use crate::conflicts::{ConflictKind, ConflictNote};
 use crate::engine::ignore::in_local_only_folder;
-use crate::engine::{Engine, KeyUse, WriteRefused};
+use crate::engine::{CountedListing, Engine, KeyUse, WriteRefused};
 use crate::errors::{CoreError, Result};
 use crate::metrics::{Metrics, check_not_hot};
 use crate::staging::Base;
@@ -141,8 +141,10 @@ impl Engine {
         loop {
             self.health.wait_online().await;
             for dir in self.journal.take_listings() {
+                let counted = CountedListing::taken(&self);
                 let this = Arc::clone(&self);
                 self.runtime().spawn(async move {
+                    let _counted = counted;
                     match this.list(dir).await {
                         Ok(()) => this.journal.listed(dir, |open| this.save_relist(open)),
                         // Kept in the store: the next start lists it (D069).
@@ -1402,8 +1404,10 @@ impl Engine {
                 (NodeKind::Folder, _) => {
                     self.bind_folder(ino, RemoteState::from_remote(&fresh));
                     // Pick up children the existing folder may have.
+                    let counted = CountedListing::start(self);
                     let this = Arc::clone(self);
                     self.runtime().spawn(async move {
+                        let _counted = counted;
                         if let Err(error) = this.list(ino).await {
                             tracing::debug!(ino, %error, "listing a merged folder failed");
                         }

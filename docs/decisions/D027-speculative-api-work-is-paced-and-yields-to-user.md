@@ -1,5 +1,5 @@
 # D027 — Speculative API work is paced and yields to user requests
-- **Status:** accepted
+- **Status:** accepted; amended by D153 (small-file prefetch downloads after its turn, once no user request is in flight)
 - **Decided by:** claude
 - **Date:** 2026-10-19
 - **Context:** In the first real-account run of M1, a `find` over 60 freshly mounted folders started listing and
@@ -8,7 +8,9 @@
 - **Decision:** All speculative API work goes through one gate: listing prefetch, small-file prefetch and startup
   revalidation (D025). It runs one request at a time, at most one start every 500 ms, and only while no foreground request
   is in flight (a listing or read that a FUSE request waits on). Readahead is not gated: it downloads from storage with
-  a block map that is already known.
+  a block map that is already known. [Since D153: a turn covers metadata requests only. Small-file prefetch asks for the
+  block list in its turn and downloads after it, starting only when no foreground request is in flight; one that starts
+  later may overlap with the download.]
 - **Alternatives:** Disable prefetch: loses §5.3's benefit for small files. A token bucket shared with foreground work:
   foreground would still queue behind background bursts.
 - **Consequences:**

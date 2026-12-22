@@ -23,8 +23,22 @@
   SDK's `BLOCKS_PAGE_SIZE`, `cs/client/js/src/internal/download/apiService.ts:7`; C# and the fork use 10), each listed
   block with its storage target, its hash and the content key. A target is used for 10 min after its listing (the
   storage token lives 30 min, P2); an expired one is listed again with its page alone, under that page's lock, so the
-  file's other downloads go on. A page that answers fewer blocks than asked for, not past the end, is followed by a
-  listing from the block itself, so a server that caps the page size still finds every block.
+  file's other downloads go on. Background work lists a block ahead of its download, in its turns
+  (`Backend::locate_block`, D153, D155): one page per call, the block's own when it was never listed, then the pages
+  the manifest still lacks, and the verification with the last. The block's own page is listed again for its age only
+  once the manifest lacks no page (verified, or not after a failed verification), so calls further apart than 8 min
+  still end the walk. A listing of one page takes one
+  call, one of `n` pages `n` calls, plus one when the block's own target is older than 8 min by the end of the walk.
+  Besides its page, the verifying call may ask for the signer's keys; on the Proton backend, while the count is not
+  known, each call asks for the node (`get_node`, for its claimed sizes), and a layout without claimed sizes then reads
+  the listed revision's sizes (`listed_block_sizes`, a revision listing when the page's answer carries none).
+  `Backend::block_located` says without a request whether a download would make one: a target listed less than 8 min
+  ago (a fifth of the 10 min kept for the wait for a download slot) and the manifest verified; a block that is not is
+  located again before a pin's or a local-only file's download (05-low-latency.md §5.3). Without a claimed count, a
+  page shorter than asked for marks the end of the listing. The list of a located block is not dropped before its
+  download or its target's 10 min. With a claimed count, a page that answers fewer blocks than asked for, not past the
+  end, is followed by a listing from the block itself, so a server that caps the page size still finds every block;
+  without a count such a page is taken for the end, and the manifest of a capped listing fails (`Integrity`).
 - **The manifest still comes first** (S-4, P17): the listed hashes are authenticated by the revision's manifest
   signature, which covers every block, so the first read of a revision lists the other pages in order, one at a time,
   beside its own download, and gives its bytes only once the manifest verified and lists the hash the block was
@@ -36,7 +50,9 @@
   does not verify fails the read (`Integrity`, EIO) and is listed again at the next read, as before.
 - A block download that meets an expired target (404, `sdk/error.rs:38-40`) refreshes that block's target itself,
   through a one-block listing (P2). A block the listing no longer has, or whose fresh target is missing as well, is an
-  integrity error (§6.3). The official clients also refresh one block's target per 404 (M6.0.9, parity R6).
+  integrity error (§6.3). The official clients also refresh one block's target per 404 (M6.0.9, parity R6). This
+  request is the download's own, also for background work: a pin's or a local-only file's download, or a small file's,
+  that meets a refused target refreshes it outside a turn (D155).
 - Sizes per revision are persisted in `revision_blocks`; hashes and URLs are not.
 
 ## 6.2 Cache layers
@@ -230,7 +246,7 @@ and the time never goes back by up to a minute (fork P19 as amended). `doctor`'s
   - Downloads: at most 5 blocks in flight over all classes. The C# SDK allows 6 block transfers per direction, shared by
     all files (`cs/client/cs/src/Proton.Drive.Sdk/ProtonDriveClient.cs:28`, `Nodes/TransferQueue.cs:39-41`); the JS
     SDK 5 files (`download/queue.ts:17`) with up to 10 blocks each (`download/fileDownloader.ts:22`). Readahead (2) and
-    prefetch (1) together leave interactive reads at least 2.
+    prefetch (1) together leave interactive reads 2, and 1 while a scan download (1, D111) runs too.
   - Uploads: `upload.concurrency` (4, at most 4) files at once, with at most 5 blocks in flight over all of them (D058):
     the drive client is built with P7's `with_max_concurrent_file_transfers(upload.concurrency)` and P18's
     `with_block_transfer_parallelism(5)`; the SDK's own defaults are 1 file and 6 blocks. The official limits are 5
@@ -247,7 +263,18 @@ and the time never goes back by up to a minute (fork P19 as amended). `doctor`'s
     readahead takes the same two readahead permits as the engines' (D135). An
     engine opened without one (tests) has its own. Not shared: the FUSE slow-path limit (64, per mount, as the kernel's
     `max_background`) and each tree's journal steps other than uploads (one at a time per tree). A batch of Photos'
-    thumbnails holds the session's prefetch slot while it downloads (D120).
+    thumbnails holds the session's prefetch slot while it downloads (D120), taken after its background turn ended: no
+    turn is held during a download or the wait for a permit, and no permit while waiting for a turn (D153). Pins and
+    local-only files' content locate each block in turns first, when it needs a request (D155), then take the prefetch
+    slot for its download alone. A pending
+    marker's block (at most 4 KiB) takes none of these permits but one of the client's 5 block permits, and a permit of
+    its own (`SessionLimits::markers`): one marker at a time over the session, so hanging ones cannot take all 5 (D153).
+  - *Raising (D120, D153):* scan and prefetch have one permit each, so their downloads queue. A read that joins a
+    download still waiting for its class's permit can raise it, and the download waits for a permit of the reader's class
+    instead: a read a user waits on raises both to interactive, a scan read raises a prefetch download to scan, where an
+    interactive read can raise it once more. A block raised to scan counts against the scan share, as it was downloaded
+    in that class. A readahead raises nothing: nobody waits on it, and a user's read that needs the block joins the
+    download itself.
 - **Seeding:** after a successful upload, the snapshot is split into blocks and inserted under the new revision. When git reads a pack it
   just wrote, nothing is downloaded.
 - **Bulk-read guard (D081, D111; `crates/pdmount-core/src/scan.rs`, `[scan]` in appendix-b-configuration.md).** A thumbnailer, a content-type

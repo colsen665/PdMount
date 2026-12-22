@@ -258,6 +258,17 @@ async fn kept_and_running(
     dir: &std::path::Path,
     rules: &[u8],
 ) -> (Arc<Engine>, Ino, Ino) {
+    kept_and_running_with(backend, dir, rules, true).await
+}
+
+/// [`kept_and_running`]; `own_events` false: without the event task, so no
+/// event sync takes a turn of the gate.
+async fn kept_and_running_with(
+    backend: &FakeBackend,
+    dir: &std::path::Path,
+    rules: &[u8],
+    own_events: bool,
+) -> (Arc<Engine>, Ino, Ino) {
     let (engine, docs, docs_link) = listed_lazy(backend, dir).await;
     let a = remote_child(backend, &docs_link, "a.txt").await;
     let a_ino = found(hot(|| engine.lookup(docs, b"a.txt")).expect("lookup")).ino;
@@ -273,7 +284,11 @@ async fn kept_and_running(
     engine.sync_events().await.expect("events");
     assert!(remote_of(&engine, a_ino).is_none(), "created again later");
     assert!(engine.staged_entry(a_ino).is_none(), "the drive's content");
-    engine.start_background();
+    if own_events {
+        engine.start_background();
+    } else {
+        engine.start_background_polled();
+    }
     write_file(&engine, ROOT_INO, ".pdignore", rules);
     eventually("the ignore rules", || {
         engine.is_ignored(ROOT_INO, "x.log", false)
@@ -366,6 +381,357 @@ async fn a_kept_file_renamed_to_an_ignored_name_holds_its_content() {
     assert!(!tree.contains_key("/docs/a.log"));
     assert!(!tree.contains_key("/docs/a.txt"));
     engine.shutdown().await.expect("shutdown");
+}
+
+/// [`kept_and_running`] with `docs/a.txt` of [`LONG_BLOCKS`] blocks, three
+/// pages of the block listing, downloaded at `rate` bytes a second, and the
+/// rule `*.log`; the clock paused. `own_events` as in
+/// [`kept_and_running_with`].
+async fn kept_long_and_running(
+    backend: &FakeBackend,
+    dir: &std::path::Path,
+    rate: Option<u64>,
+    own_events: bool,
+) -> (Arc<Engine>, Ino, Ino) {
+    backend.set_block_size(LONG_BLOCK);
+    let root = backend.root().await.expect("root").link_id;
+    let docs_link = remote_child(backend, &root, "docs").await.link_id;
+    let a = remote_child(backend, &docs_link, "a.txt").await;
+    let rev = a.active_revision.expect("rev");
+    backend
+        .upload_revision(
+            &a.link_id,
+            &rev,
+            UploadSource::Bytes(long_content()),
+            meta(),
+        )
+        .await
+        .expect("revision");
+    let kept = kept_and_running_with(backend, dir, b"*.log\n", own_events).await;
+    download_rate(backend, rate);
+    tokio::time::pause();
+    kept
+}
+
+/// Waits, at most `within` on the paused clock, until `ino`'s content is in
+/// its staging.
+async fn content_held(engine: &Engine, ino: Ino, within: Duration) {
+    let held = tokio::time::timeout(within, async {
+        while !holds_its_content(engine, ino) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+    held.await.expect("the content in the staging");
+}
+
+/// Waits as [`content_held`], then reads `ino` back from its staging: the
+/// long file's content byte for byte, its partial last block included, the
+/// one staging block built from all [`LONG_BLOCKS`] revision blocks.
+async fn holds_long_content(engine: &Arc<Engine>, ino: Ino, within: Duration) {
+    content_held(engine, ino, within).await;
+    let read = read_file(engine, ino).await;
+    assert_eq!(read.len(), LONG_SIZE);
+    assert!(read == long_content(), "the staged content differs");
+}
+
+/// D155: the content of a local-only file of several pages has each page
+/// listed, the manifest's walk over them included, in a background turn of
+/// its own, never while another holds the gate; its downloads list nothing.
+#[tokio::test]
+async fn a_long_local_only_files_content_lists_one_page_per_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = seeded().await;
+    let (engine, docs, a_ino) = kept_long_and_running(&backend, dir.path(), None, true).await;
+    let before = backend.block_pages_listed();
+    let held = hold_turn(&engine).await;
+    engine
+        .rename(docs, b"a.txt", docs, b"a.log", RenameMode::Replace)
+        .expect("rename");
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(backend.block_pages_listed(), before, "the gate is held");
+    drop(held);
+    let first = tokio::time::timeout(Duration::from_secs(5), async {
+        while backend.block_pages_listed() == before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    first.await.expect("a page");
+    assert_eq!(
+        backend.block_pages_listed(),
+        before + 1,
+        "the block's own page"
+    );
+    // The manifest's next page waits for the gate as well.
+    let held = hold_turn(&engine).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(backend.block_pages_listed(), before + 1, "the gate is held");
+    drop(held);
+    holds_long_content(&engine, a_ino, Duration::from_secs(10)).await;
+    assert_eq!(
+        backend.block_pages_listed(),
+        before + 3,
+        "a turn a page; the downloads list nothing"
+    );
+}
+
+/// D155: the downloads of a local-only file's blocks whose targets are
+/// fresh take no turn: they go on while the test holds the gate.
+#[tokio::test]
+async fn a_local_only_block_with_a_fresh_target_takes_no_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = seeded().await;
+    // A second a block.
+    let rate = Some(LONG_BLOCK as u64);
+    let (engine, docs, a_ino) = kept_long_and_running(&backend, dir.path(), rate, true).await;
+    let (pages, blocks) = (backend.block_pages_listed(), engine.cache_stats().blocks);
+    engine
+        .rename(docs, b"a.txt", docs, b"a.log", RenameMode::Replace)
+        .expect("rename");
+    blocks_cached(&engine, blocks + 1, Duration::from_secs(10)).await;
+    assert_eq!(backend.block_pages_listed(), pages + 3);
+    let held = hold_turn(&engine).await;
+    holds_long_content(&engine, a_ino, Duration::from_secs(120)).await;
+    assert_eq!(backend.block_pages_listed(), pages + 3);
+    drop(held);
+}
+
+/// D155: a target of a local-only file's block that expired before its
+/// download, behind 20 slow downloads, is listed again in a turn, not by
+/// the download: the downloads stop while the test holds the gate.
+#[tokio::test]
+async fn a_local_only_blocks_expired_target_is_located_again_in_a_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = seeded().await;
+    let rate = Some(SLOW_RATE);
+    let (engine, docs, a_ino) = kept_long_and_running(&backend, dir.path(), rate, true).await;
+    let (pages, blocks) = (backend.block_pages_listed(), engine.cache_stats().blocks);
+    engine
+        .rename(docs, b"a.txt", docs, b"a.log", RenameMode::Replace)
+        .expect("rename");
+    blocks_cached(&engine, blocks + 19, Duration::from_secs(19 * 25)).await;
+    assert_eq!(
+        engine.cache_stats().blocks,
+        blocks + 19,
+        "block 20 downloads"
+    );
+    let held = hold_turn(&engine).await;
+    tokio::time::sleep(Duration::from_secs(200)).await;
+    assert_eq!(
+        engine.cache_stats().blocks,
+        blocks + 20,
+        "block 21 waits for a turn"
+    );
+    assert_eq!(backend.block_pages_listed(), pages + 3);
+    drop(held);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(backend.block_pages_listed(), pages + 4, "page 2 again");
+    holds_long_content(&engine, a_ino, Duration::from_secs(30 * 25)).await;
+    assert_eq!(backend.block_pages_listed(), pages + 5, "page 3 again");
+}
+
+/// D155: a local-only file deleted, or replaced by a rename over it, while
+/// its content is fetched has nothing more fetched once the kernel forgets
+/// it (its staging is dropped; until then it is still the file's): the
+/// fetch waiting for a turn to list page 2 again (block 21's target
+/// expired), with the gate held, lists no page and downloads no block once
+/// it gets the gate. The rest of its staging block's revision blocks were
+/// fetched before.
+#[tokio::test]
+async fn a_local_only_file_gone_mid_fetch_fetches_nothing_more() {
+    for replaced in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let backend = seeded().await;
+        let rate = Some(SLOW_RATE);
+        let (engine, docs, a_ino) = kept_long_and_running(&backend, dir.path(), rate, true).await;
+        let pages = backend.block_pages_listed();
+        let downloads = || engine.metrics().cache_misses.load(Ordering::Relaxed);
+        let before = downloads();
+        engine
+            .rename(docs, b"a.txt", docs, b"a.log", RenameMode::Replace)
+            .expect("rename");
+        let blocks = engine.cache_stats().blocks;
+        blocks_cached(&engine, blocks + 19, Duration::from_secs(19 * 25)).await;
+        let held = hold_turn(&engine).await;
+        tokio::time::sleep(Duration::from_secs(200)).await;
+        assert_eq!(downloads(), before + 20, "block 21 waits for a turn");
+        assert_eq!(backend.block_pages_listed(), pages + 3);
+        if replaced {
+            write_file(&engine, docs, "b.log", b"new");
+            engine
+                .rename(docs, b"b.log", docs, b"a.log", RenameMode::Replace)
+                .expect("replace");
+        } else {
+            engine.unlink(docs, b"a.log").expect("unlink");
+        }
+        // The lookup of `kept_and_running`.
+        engine.forget(a_ino, 1);
+        assert!(engine.staged_entry(a_ino).is_none(), "the staging dropped");
+        drop(held);
+        tokio::time::sleep(Duration::from_secs(30 * 25)).await;
+        assert_eq!(
+            backend.block_pages_listed(),
+            pages + 3,
+            "replaced {replaced}: no page listed again"
+        );
+        assert_eq!(
+            downloads(),
+            before + 20,
+            "replaced {replaced}: no block downloaded"
+        );
+        engine.shutdown().await.expect("shutdown");
+        // The next case sets up on the real clock and pauses it again.
+        tokio::time::resume();
+    }
+}
+
+/// D155: a local-only file whose staging is replaced mid-fetch by one with
+/// another base has nothing of the new base listed or downloaded by that
+/// fetch, outside a turn: the staging block it was fetching is
+/// materialized into its own staging only. The new staging's fetch, the
+/// next one, takes its turns: a user's request held in flight stops its
+/// first page, a guess before its first download. No product path is known
+/// to restage an inode with a new base mid-fetch; the test drops the
+/// staging and gives the node another drive revision (`c.txt`'s, the same
+/// bytes) before staging it again, as a new fetch would.
+#[tokio::test]
+async fn a_local_only_file_restaged_mid_fetch_fetches_nothing_of_the_new_base() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = seeded().await;
+    let rate = Some(SLOW_RATE);
+    let (engine, docs, a_ino) = kept_long_and_running(&backend, dir.path(), rate, false).await;
+    let root = backend.root().await.expect("root").link_id;
+    let docs_link = remote_child(&backend, &root, "docs").await.link_id;
+    backend
+        .upload_new(
+            &docs_link,
+            "c.txt",
+            UploadSource::Bytes(long_content()),
+            meta(),
+        )
+        .await
+        .expect("upload");
+    let c = remote_child(&backend, &docs_link, "c.txt").await;
+    let pages = backend.block_pages_listed();
+    let downloads = || engine.metrics().cache_misses.load(Ordering::Relaxed);
+    let before = downloads();
+    engine
+        .rename(docs, b"a.txt", docs, b"a.log", RenameMode::Replace)
+        .expect("rename");
+    let blocks = engine.cache_stats().blocks;
+    blocks_cached(&engine, blocks + 19, Duration::from_secs(19 * 25)).await;
+    let held = hold_turn(&engine).await;
+    tokio::time::sleep(Duration::from_secs(200)).await;
+    assert_eq!(downloads(), before + 20, "block 21 waits for a turn");
+    assert_eq!(backend.block_pages_listed(), pages + 3);
+    // Restaged with `c.txt`'s revision as its base.
+    let old = engine.staged_entry(a_ino).expect("the staging");
+    engine.unstage(a_ino);
+    {
+        let mut tree = engine.tree.write();
+        let node = tree.get_mut(a_ino).expect("node");
+        node.content = Content::Remote {
+            link: c.link_id.clone(),
+            rev: c.active_revision.clone(),
+        };
+    }
+    let new = engine.stage_unmarked(a_ino).expect("staged again");
+    assert!(!Arc::ptr_eq(&old, &new));
+    let new_base = new.lock().base().map(|base| base.link.clone());
+    assert_eq!(new_base, Some(c.link_id.clone()), "the new base");
+    drop((old, new));
+    let user = engine.gate.foreground();
+    drop(held);
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        backend.block_pages_listed(),
+        pages + 3,
+        "no page of the new base listed outside a turn"
+    );
+    assert_eq!(
+        downloads(),
+        before + 20,
+        "no block of the new base downloaded"
+    );
+    // The next fetch fetches the new base, a page a turn.
+    drop(user);
+    holds_long_content(&engine, a_ino, Duration::from_secs(60 * 25)).await;
+    assert_eq!(
+        backend.block_pages_listed(),
+        pages + 3 + 5,
+        "the new base's pages in turns, 2 and 3 again by their age"
+    );
+    engine.shutdown().await.expect("shutdown");
+}
+
+/// D110, D155: before a local-only file's first download, its pages wait
+/// for a gap in user requests: a user's request held in flight stops the
+/// manifest's walk, at its first page and between two. The first page comes
+/// in the first turn after the request (`Engine::located_layout`): no turn
+/// for the layout alone before it.
+#[tokio::test]
+async fn a_local_only_walk_before_its_first_download_waits_for_users() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = seeded().await;
+    let (engine, docs, a_ino) = kept_long_and_running(&backend, dir.path(), None, true).await;
+    let (pages, blocks) = (backend.block_pages_listed(), engine.cache_stats().blocks);
+    let user = engine.gate.foreground();
+    engine
+        .rename(docs, b"a.txt", docs, b"a.log", RenameMode::Replace)
+        .expect("rename");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(backend.block_pages_listed(), pages, "a user's request");
+    drop(user);
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(
+        backend.block_pages_listed(),
+        pages + 1,
+        "the block's own page"
+    );
+    let user = engine.gate.foreground();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(backend.block_pages_listed(), pages + 1, "a user's request");
+    assert_eq!(engine.cache_stats().blocks, blocks);
+    drop(user);
+    holds_long_content(&engine, a_ino, Duration::from_secs(10)).await;
+    assert_eq!(backend.block_pages_listed(), pages + 3);
+}
+
+/// D110's Q12, D155: once a local-only file's downloads have started, a
+/// page it lists again waits for a user's request at most 2 s, then takes
+/// its turn: the content is fetched while the request stays in flight.
+#[tokio::test]
+async fn a_started_local_only_files_pages_wait_for_users_at_most_their_patience() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let backend = seeded().await;
+    let rate = Some(SLOW_RATE);
+    // Without the event task: an event sync's patient turn that started
+    // just before the file's would add its spacing to the patience.
+    let (engine, docs, a_ino) = kept_long_and_running(&backend, dir.path(), rate, false).await;
+    let (pages, blocks) = (backend.block_pages_listed(), engine.cache_stats().blocks);
+    engine
+        .rename(docs, b"a.txt", docs, b"a.log", RenameMode::Replace)
+        .expect("rename");
+    blocks_cached(&engine, blocks + 19, Duration::from_secs(19 * 25)).await;
+    let user = engine.gate.foreground();
+    blocks_cached(&engine, blocks + 20, Duration::from_secs(30)).await;
+    assert_eq!(backend.block_pages_listed(), pages + 3);
+    let waited = tokio::time::Instant::now();
+    let again = tokio::time::timeout(Duration::from_secs(5), async {
+        while backend.block_pages_listed() == pages + 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    again.await.expect("page 2 again during the user's request");
+    let waited = waited.elapsed();
+    // Block 20 ended up to 100 ms before `blocks_cached` saw it; the spacing
+    // of turns is long past.
+    assert!(
+        waited >= Duration::from_millis(1900) && waited <= Duration::from_millis(2100),
+        "the patience: {waited:?}"
+    );
+    holds_long_content(&engine, a_ino, Duration::from_secs(30 * 25)).await;
+    assert_eq!(backend.block_pages_listed(), pages + 5, "page 3 again");
+    drop(user);
 }
 
 /// D151 amended: a `.pdignore` change alone makes no existing file

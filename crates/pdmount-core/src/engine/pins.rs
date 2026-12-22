@@ -10,7 +10,7 @@
 //! local, or in a base the cache protects (docs/design/06-read-path.md §6.2).
 
 use super::Engine;
-use crate::cache::{BlockKey, Priority};
+use crate::cache::{BlockKey, Layout, Priority};
 use crate::errors::{CoreError, Result};
 use crate::health::Connectivity;
 use crate::rows::sql_ino;
@@ -30,6 +30,11 @@ const FULL_DISK_RECHECK: Duration = Duration::from_secs(60);
 /// Wakes within this time share one walk: a rename storm elsewhere in the
 /// tree must not keep it walking.
 const SETTLE: Duration = Duration::from_millis(500);
+/// How long a file's block page turns wait for user requests to end once
+/// its downloads have started, before they queue like any turn: the event
+/// sync's patience (D110's Q12, D155). A pin downloads during user
+/// requests, so a page it needs then must not wait for a gap in them.
+pub(super) const STARTED_PATIENCE: Duration = crate::events::EVENT_PATIENCE;
 
 /// A row of `pins`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -538,23 +543,33 @@ impl Engine {
         }
     }
 
-    /// Fetches one revision's missing blocks: its block list in a background
-    /// turn (D027), the blocks at prefetch priority without one (D120).
-    /// Block downloads go to storage with a known block map, as readahead
-    /// does: the download permits bound them (one prefetch slot of the
-    /// session's five, D033), and a turn held across them would hold up
-    /// every tree's event sync for the whole file.
+    /// Fetches one revision's missing blocks: every metadata request in
+    /// background turns (D027, D155: [`Engine::located_layout`],
+    /// [`Engine::locate_paced`]), the blocks at prefetch priority without
+    /// one (D120, D153). Block downloads go to storage with a known block
+    /// map, as readahead does: the download permits bound them (one
+    /// prefetch slot of the session's five, D033), and a turn held across
+    /// them would hold up every tree's event sync for the whole file.
     async fn fetch_pinned(&self, file: &PinnedFile) -> Result<()> {
-        let layout = {
-            let _turn = self.gate.background().await;
-            self.cache.layout(&file.link, &file.rev, file.size).await?
-        };
+        let layout = self
+            .located_layout(&file.link, &file.rev, file.size, || true)
+            .await?
+            .expect("a pin's layout is always wanted");
+        let mut started = false;
         for span in &layout.blocks {
             let key = BlockKey::new(&file.link, &file.rev, span.index);
             if self.cache.on_disk(&key) {
                 continue;
             }
+            // A block in RAM goes to the disk without a download: it starts
+            // nothing, so the next page still waits for a gap in user
+            // requests.
+            let download = !self.cache.contains(&key);
+            if download {
+                self.locate_paced(&key, started, || true).await?;
+            }
             self.cache.get(&key, span.len, Priority::Prefetch).await?;
+            started |= download;
         }
         // A block the disk cache could not take: without this the next round
         // would download the file again at once.
@@ -564,5 +579,92 @@ impl Engine {
             ));
         }
         Ok(())
+    }
+
+    /// The layout of a revision that background work downloads whole (a
+    /// pinned file, a local-only file's content, D155), with its first
+    /// block located ([`Engine::locate_paced`]): in background turns, one
+    /// block page per turn, so the manifest's walk over a long listing is
+    /// paced too, and in no turn when the layout is here. The layout is
+    /// asked for once the manifest verified, in that turn: without claimed
+    /// block sizes (fork P4) it needs the whole listing, known by then.
+    /// A file of one page takes one turn, for the layout and its page.
+    ///
+    /// `None` once `wanted` says no (a local-only file deleted or replaced
+    /// meanwhile), with no further turn: it is asked before each turn and
+    /// as the turn would start, under the gate's queue, so it must be short
+    /// (a local-only file's may wait for the staging map's lock, held across
+    /// one file create by `Engine::stage_as`).
+    pub(super) async fn located_layout(
+        &self,
+        link: &LinkId,
+        rev: &RevisionId,
+        size: u64,
+        wanted: impl Fn() -> bool,
+    ) -> Result<Option<Arc<Layout>>> {
+        if size == 0 {
+            return self.cache.layout(link, rev, size).await.map(Some);
+        }
+        let first = BlockKey::new(link, rev, 1);
+        loop {
+            // The store is read here, outside the gate: the gate's condition
+            // reads RAM only, and a layout that only the store has is found
+            // here after the turn it then takes for nothing.
+            if let Some(layout) = self.cache.layout_local(link, rev, size) {
+                return Ok(Some(layout));
+            }
+            if !wanted() {
+                return Ok(None);
+            }
+            let missing = || wanted() && !self.cache.layout_in_ram(link, rev);
+            let Some(_turn) = self.gate.background_if(missing).await else {
+                continue;
+            };
+            if !self.cache.located(&first) {
+                self.cache.locate(&first).await?;
+            }
+            if self.cache.located(&first) {
+                return self.cache.layout(link, rev, size).await.map(Some);
+            }
+        }
+    }
+
+    /// Makes the metadata requests of `key`'s download in background turns,
+    /// one step of [`crate::cache::BlockCache::locate`] (at most one block
+    /// page) per turn, and takes no turn when the download would ask for
+    /// nothing ([`crate::cache::BlockCache::located`]): its target is fresh
+    /// and the manifest verified (D155). A target that expired before the
+    /// download (a slow line, a long pin) is listed again here. The turn
+    /// ends before the download, which waits for its permit holding none
+    /// (D153). No turn either once `wanted` says no, as in
+    /// [`Engine::located_layout`]; the caller checks it again before the
+    /// download.
+    ///
+    /// Before the file's first download (`started` false) a turn waits for
+    /// a gap in user requests, as between files. Once its downloads have
+    /// started, which they do during user requests too, a turn waits for
+    /// them at most [`STARTED_PATIENCE`] and then goes before the waiting
+    /// guesses, as the event sync's (D110's Q12, D155): under a steady load
+    /// a pin would otherwise stop at every page it lists again.
+    pub(super) async fn locate_paced(
+        &self,
+        key: &BlockKey,
+        started: bool,
+        wanted: impl Fn() -> bool,
+    ) -> Result<()> {
+        let unlocated = || wanted() && !self.cache.located(key);
+        loop {
+            let turn = if started {
+                self.gate
+                    .background_patient_if(STARTED_PATIENCE, unlocated)
+                    .await
+            } else {
+                self.gate.background_if(unlocated).await
+            };
+            let Some(_turn) = turn else {
+                return Ok(());
+            };
+            self.cache.locate(key).await?;
+        }
     }
 }

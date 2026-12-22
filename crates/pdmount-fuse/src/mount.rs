@@ -11,7 +11,9 @@ use pdmount_core::poller::VolumeUse;
 use pdmount_core::vfs::Invalidation;
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::sync::mpsc;
 
 /// The source (`fsname`) of this process's mounts once [`set_profile`] named
@@ -30,6 +32,10 @@ pub fn set_profile(profile: &str) {
 pub(crate) fn fs_name() -> MountOption {
     MountOption::FSName(FS_NAME.get().map_or("pdmount", String::as_str).to_owned())
 }
+
+/// How long [`Mounted::unmount`] waits for the session to end, as the
+/// daemon's own stop does.
+const SESSION_END_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One tree of a mount (D080, D110): its engine, the receiver of its
 /// kernel invalidations, and, in a mount with several trees, its folder's
@@ -71,8 +77,39 @@ impl Mounted {
         self.session.guard.is_finished()
     }
 
+    /// Unmounts and waits for the session to end, 10 s at most (see
+    /// [`Mounted::unmount_within`]). For tests: the daemon's stop has its own
+    /// bounded wait and goes on without the session.
     pub fn unmount(self) -> std::io::Result<()> {
-        self.session.umount_and_join()
+        self.unmount_within(SESSION_END_TIMEOUT)
+    }
+
+    /// Unmounts and waits up to `limit` for the session to end; `TimedOut`
+    /// after that. The unmount is lazy (except root's), so an open file on the mount, or a
+    /// copy of it in another mount namespace (a Flatpak app started while
+    /// mounted), keeps the kernel's connection and the session's threads
+    /// alive. They are then left to the end of the process.
+    pub fn unmount_within(self, limit: Duration) -> std::io::Result<()> {
+        let (done, ended) = channel();
+        std::thread::Builder::new()
+            .name("pdmount-unmount".into())
+            .spawn(move || {
+                let _ = done.send(self.session.umount_and_join());
+            })?;
+        match ended.recv_timeout(limit) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!(
+                    "the FUSE session did not end within {limit:?} of the unmount: an open file on the mount, \
+                     or a copy of it in another mount namespace (a Flatpak app started meanwhile?), keeps it, \
+                     or fusermount3 could not unmount"
+                ),
+            )),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(std::io::Error::other("the unmount thread panicked"))
+            }
+        }
     }
 }
 

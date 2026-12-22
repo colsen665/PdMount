@@ -42,7 +42,10 @@
 //! calls they serialize, come before all of them: the event cursor (a
 //! volume's poller holds the cursors of all its trees, taken in tree order,
 //! D110), then a background turn of the [`Gate`], which a holder never asks
-//! for again (it would wait for itself); `reserving` before `inos`. A
+//! for again (it would wait for itself). The download permits
+//! ([`crate::cache::DownloadSlots`]) and the gate's turns are never held
+//! together: a holder of a turn never waits for a permit, nor a holder of a
+//! permit for a turn (D153). `reserving` before `inos`. A
 //! scan read's turn of the session's [`ScanGuard`] is taken outside any
 //! download flight, so a read that joins a flight never waits for a turn;
 //! the guard's own mutexes are leaves.
@@ -447,4 +450,5 @@ pub use open::pending_changes;
 pub use signatures::{Accepted, CheckProgress};
 pub(crate) use signatures::{KeyUse, WriteRefused};
 
+use background::CountedListing;
 use staging::remove_committed_staging;

@@ -26,8 +26,8 @@ functions: the index at the top of `tests/scenarios/lib.sh`). Names: R1–R7 `r1
   drive (`snapshot.json` or a `.seeded*` marker), is refused; `SCENARIO_ROOT` and the bench `FAKE_DIR`s are made 0700 and
   refused when they are a symlink or another user's (`tests/scenarios/selftest-lib.sh`, run by `scripts/ci.sh`).
 - `tests/selftest-scripts.sh`: self-tests of `scripts/decision-index.sh`, `design-cite.sh`, `doc-index.sh`,
-  `local-env.sh`, `seed-target.sh` and `ci.sh`'s locks, each on a copy in a temporary directory (run by `scripts/ci.sh`
-  with `selftest-lib.sh`, step "script self-tests").
+  `local-env.sh`, `seed-target.sh` and `ci.sh`'s locks, scenario lanes, options and temporary directory, each on a copy
+  in a temporary directory (run by `scripts/ci.sh` with `selftest-lib.sh`, step "script self-tests").
 - `scripts/testdata/make-m1-dataset.sh <dir>`: the deterministic M1 dataset (upload it with the official client).
 - Mounted fake-backend tests (`crates/pdmount-fuse/tests/`) need `/dev/fuse` and `fusermount3`; they skip otherwise.
 
@@ -117,7 +117,8 @@ works: the daemon's histograms (`stats --json`), A/B builds from a `git archive`
   (`~/.xprofile`): that broke udisks mounting in Thunar. `session attach` hands the desktop's bus to the service (D102).
   OpenRC 0.64 needs `-U` for a direct `supervise-daemon`.
 - Flatpak apps copy the mount into their sandbox: the copies show ENOTCONN after an unmount until the app exits, and
-  the unmount then takes the 10 s grace.
+  the unmount then takes the 10 s grace. The FUSE tests' mounts are copied too when an app starts during a test: its
+  unmount then fails after 10 s with "the FUSE session did not end …"; rerun it.
 
 ### Keyring harness
 

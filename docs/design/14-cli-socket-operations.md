@@ -469,8 +469,10 @@ that one is ready or already runs. `logout`, `doctor`, `autostart`, `reset` and 
     place of the newest known one not read in that pass; V-12), then by id; the rest are counted (`+N more` in
     `status`, a WARN when their number changes) and not fetched. A tree whose gate is closed (a viewer's share, a tree
     whose write was refused, a retired one) reads none and shows none; what was announced stays remembered.
-    The marker is untrusted (D070): its size in the listing must be at most 4 KiB, it must be one block, fetched into a 4 KiB
-    buffer; the JSON must be version 1 with typed fields (others are ignored) and a `time` a clock can hold (at most
+    The marker is untrusted (D070): its size in the listing must be at most 4 KiB, it must be one block, fetched into a
+    4 KiB buffer after the background turn that covers its block list and storage URL, one marker at a time over the
+    session (D153; a slow block holds up the session's other markers, not the event sync, which does not wait for this
+    reader); the JSON must be version 1 with typed fields (others are ignored) and a `time` a clock can hold (at most
     `i64::MAX` seconds; ages are computed with checked arithmetic, V-8); the device name loses control and formatting
     characters (bidirectional overrides, zero-width marks; each becomes `?`) and is cut to 64 characters. A marker that fails
     is logged with its device id and ignored until it changes; one whose fetch fails is read again at the next pass, and
@@ -826,8 +828,11 @@ What the API allows in practice is settled by M5.9 (`docs/plans/m5.md`).
     until its next event, which looks at it again (its commit). A trashed or deleted photo goes, with its related
     photos; a changed one whose name is shown has its node read again. The cursor always moves past a page: a link
     whose node or timeline place cannot be read now goes to `pending` (stored in `meta` before the cursor moves,
-    counted in `status`) and is tried again at each poll (D119). A `refresh` reads the whole timeline again, keeping
-    the names; photos it no longer lists go.
+    counted in `status`) and is tried again at each poll (D119). The pass's requests (polls, node reads, the search in
+    the timeline) take the event sync's patient turns: they wait for users at most 2 s and go before the waiting guesses
+    (05-low-latency.md §5.3, D152). The search beyond the first page (a page per turn, at most every 5 min) does so too,
+    because the pass reads no further event until it ends. A `refresh` reads the whole timeline again, keeping the
+    names, as background work behind the event sync; photos it no longer lists go.
 
 ### 14.5.5 Photos: tasks, sessions, store and reads (D113, D119)
 
@@ -852,12 +857,13 @@ What the API allows in practice is settled by M5.9 (`docs/plans/m5.md`).
     5 MB/s.
   - *The session's limits and guard:* the daemon passes the tree My Files' `SessionLimits` and `ScanGuard`
     (`PhotosOptions::limits`, `PhotosOptions::scan`, as `EngineOptions`'), so it takes part as an engine tree does
-    (06-read-path.md §6.4): its download permits are the session's; its stages, event polls and thumbnails take turns of the session's
-    background gate, held back by a request a user waits on in any tree; a read that downloads holds back every tree's
-    background work and scan reads. Every open counts for the guard (the mount refuses any other than read-only), so
-    a thumbnailer or `grep -r` over the mount begins a scan, alone or with opens in other trees; a photo opened during
-    one reads its first `scan.first_bytes` as scan reads (a turn of the guard, scan priority, the scan share of the
-    cache), and an interactive read of a scan block takes it out of the scan blocks.
+    (06-read-path.md §6.4): its download permits are the session's; its stages, event polls and thumbnails take turns of
+    the session's background gate (its event passes before the guesses, D152), held back by a request a user waits on in
+    any tree; a read that downloads holds back every tree's background work and scan reads. Every open counts for the
+    guard (the mount refuses any other than read-only), so a thumbnailer or `grep -r` over the mount begins a scan,
+    alone or with opens in other trees; a photo opened during one reads its first `scan.first_bytes` as scan reads (a
+    turn of the guard, scan priority, the scan share of the cache), and an interactive read of a scan block takes it out
+    of the scan blocks.
   - *Live Photos and Motion Photos* (tags 3 and 4): the timeline item's related photos (a Live Photo's video) show
     beside their main photo, in its month, under their own names, and go with it. A related photo the timeline also
     lists as a main photo stays one.
@@ -874,12 +880,16 @@ What the API allows in practice is settled by M5.9 (`docs/plans/m5.md`).
     thumbnail cache, `$XDG_CACHE_HOME/thumbnails/{normal,large,x-large}/<md5 of the URI>.png` (lower-case hex), so a file manager shows
     them without opening the originals (D081). `photos.thumbnail_cache = false` turns this off.
     - *Order and pacing:* a task of the tree takes the queued months, the one opened last first, in batches of at most
-      30 photos, on the session's gate (D027, D110): one background turn per photo's reference, one more per batch for the
-      request of the thumbnails' URLs (`get_thumbnail_blocks`) and the downloads, 8 at a time. Only Proton's 512 px
-      thumbnail (type 1), never the 1920 px preview (D107). A failed batch is tried again with the pollers' back-off.
-      The task asks for one turn at a time and holds it for one request; turns are granted in the order asked, so the
-      thumbnails and the other trees' background work take turns, and none of them waits for more than the turns queued
-      before it; like all background work, they wait while a user's request is in flight in any tree.
+      30 photos, on the session's gate (D027, D110): one background turn per photo's reference, one more per batch for
+      the request of the thumbnails' URLs (`get_thumbnail_blocks`). The batch then waits for the prefetch download slot
+      without a turn and downloads in it, 8 at a time (D153). A URL that the storage refuses, because it expired (30 min)
+      during that wait for instance, is no failure of the photo: it is tried again at the month's next open. Only
+      Proton's 512 px thumbnail (type 1), never the 1920 px preview (D107). A failed batch is
+      tried again with the pollers' back-off. The task asks for one turn at a time and holds it for one request; plain
+      turns are granted in the order asked, so the thumbnails and the other trees' background work take turns, and none
+      of them waits for more than the plain turns queued before it and the event syncs' steps (the engines' and
+      Photos'), which go first (D152); like all background work, they wait while a user's request is in flight in any
+      tree.
     - *Verification:* a photo's reference comes from the first page of its revision's block listing, without the
       blocks' URLs (`NoBlockUrls`, 20 blocks), one request per photo (D135). When that page is the whole listing (a
       photo: fewer than 20 blocks, 80 MiB), its manifest signature (the SHA-256 of each encrypted thumbnail, then of
@@ -889,6 +899,8 @@ What the API allows in practice is settled by M5.9 (`docs/plans/m5.md`).
       clients check every thumbnail, by decrypting with the file's content key, whose signature is checked (D132); the
       JS SDK's `thumbnailDownloader.ts` checks no digest. The SDK's `enumerate_thumbnails` checks nothing but
       decryption either, so PdMount does this itself (`Photos::thumbnail_ref`, `Photos::fetch_thumbnails`).
+      What is wrong with the thumbnail itself (the manifest, the digest, the size, no URL listed) refuses it for the
+      session.
     - *Untrusted bytes:* at most 1 MiB encrypted (the listed size before the download, then the stream) and decrypted.
       Before the decoder sees the WebP, PdMount walks its RIFF chunks (`thumbnails/frames.rs`; at most 1024 chunks,
       each length checked against what is left, nothing after the RIFF's end, no nesting below an `ANMF`) and reads

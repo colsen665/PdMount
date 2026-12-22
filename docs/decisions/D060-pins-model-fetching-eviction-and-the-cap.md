@@ -1,5 +1,5 @@
 # D060 — Pins: model, fetching, eviction and the cap
-- **Status:** accepted
+- **Status:** accepted; amended by D155 (a file's metadata requests in turns, one block page per turn)
   Accepted by user 2026-10-30.
 - **Decided by:** claude
 - **Date:** 2026-10-30
@@ -18,7 +18,11 @@
     `pin = 1`, are never evicted and do not count against `cache.max_bytes`. A revision let go keeps its `last_access`,
     so an old one goes soon.
   - **Fetching:** paced (D027): one background turn per file or per listing, and a new turn every 16 blocks so a large
-    file does not hold up event polling. Prefetch priority inside the download limits (D033). Failures back off like the
+    file does not hold up event polling. Prefetch priority inside the download limits (D033). [Since D120 and D153 the
+    blocks download without a turn; since D155 every metadata request of a file runs in a turn, one page of the block
+    listing per turn (a file of up to 20 blocks takes one with a claimed count, a longer one a turn per page before its
+    first download), and a block whose storage URL is older than 8 minutes takes one more before its download, waiting
+    for users at most 2 s once the file's downloads have started; a block that needs no request takes no turn.] Failures back off like the
     journal without parking; it waits while offline or needing a login.
   - **Space:** `pin` is refused when the known missing bytes exceed free disk space less 1 GiB. The fetcher stops
     below 1 GiB free with a WARN (`waiting-space` in `pin list`, a state the plan did not list).

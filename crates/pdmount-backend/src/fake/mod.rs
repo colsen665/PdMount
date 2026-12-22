@@ -68,8 +68,8 @@
 
 use crate::block_lists::{BlockLists, Listed, Page, PageSource, Revision as ListedRevision};
 use crate::photos::{
-    MAX_THUMBNAIL_BYTES, Photos, PhotosVolume, RelatedPhoto, THUMBNAIL_BATCH, TIMELINE_PAGE,
-    ThumbnailRef, TimelineItem,
+    LocatedThumbnail, MAX_THUMBNAIL_BYTES, Photos, PhotosVolume, RelatedPhoto, THUMBNAIL_BATCH,
+    TIMELINE_PAGE, ThumbnailRef, ThumbnailUrl, TimelineItem,
 };
 use crate::shared::{CorePage, DegradedShare, ShareRole, SharedEntry, SharedListing, SharedWithMe};
 use crate::{
@@ -107,6 +107,9 @@ const COMPACT_BYTES: u64 = 8 << 20;
 const NET_PAGE: usize = 150;
 /// Round trips of an upload: draft, blocks, commit.
 const UPLOAD_RTTS: u32 = 3;
+/// How long a thumbnail's storage token is good for, as the server's
+/// (docs/sdk-patches.md, P2).
+const THUMBNAIL_URL_TTL: Duration = Duration::from_secs(1800);
 
 /// Operations of the [`Backend`] trait, for fault injection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,9 +135,11 @@ pub enum FakeOp {
     CoreEvents,
     /// The Photos volume and its timeline ([`Photos`]).
     Timeline,
-    /// A photo's thumbnail: its reference or a batch of downloads
-    /// ([`Photos::thumbnail_ref`], [`Photos::fetch_thumbnails`]).
+    /// A photo's thumbnail: its reference or the URLs of a batch
+    /// ([`Photos::thumbnail_ref`], [`Photos::locate_thumbnails`]).
     Thumbnails,
+    /// A batch of thumbnail downloads ([`Photos::fetch_thumbnails`]).
+    FetchThumbnails,
 }
 
 /// Who is calling: handles made by [`FakeBackend::with_client`] differ in
@@ -450,7 +455,10 @@ struct Links {
     /// The revisions' block lists, read by range as the adapter reads them
     /// (D135): each page listed costs a round trip.
     block_lists: BlockLists<(), ()>,
+    pages_listed: AtomicUsize,
     uploads: InFlight,
+    /// When each thumbnail token still good was issued, and how many were.
+    thumbnail_tokens: Mutex<(u64, HashMap<String, tokio::time::Instant>)>,
 }
 
 impl Links {
@@ -461,7 +469,9 @@ impl Links {
             down: Mutex::new(now),
             fetches: InFlight::default(),
             block_lists: BlockLists::default(),
+            pages_listed: AtomicUsize::new(0),
             uploads: InFlight::default(),
+            thumbnail_tokens: Mutex::default(),
         }
     }
 }
@@ -539,14 +549,9 @@ impl PageSource for FakePages<'_> {
     async fn page(&self, from: u32, size: u32) -> Result<Page<(), ()>> {
         self.fake.delay().await;
         self.fake.enter(FakeOp::Blocks, 1).await?;
-        let count = self.fake.with_state(|s| {
-            if !self.fake.may_read(s, self.file) {
-                return Err(BackendError::NotFound);
-            }
-            let node = s.nodes.get(self.file).ok_or(BackendError::NotFound)?;
-            let rev = node.revision(self.revision)?;
-            Ok(rev.size.div_ceil(s.block_size as u64) as u32)
-        })?;
+        let listed = &self.fake.links.pages_listed;
+        listed.fetch_add(1, Ordering::SeqCst);
+        let count = self.fake.block_count(self.file, self.revision)?;
         let end = from.saturating_add(size).min(count + 1);
         Ok(Page {
             blocks: (from..end.max(from))
@@ -1437,6 +1442,11 @@ impl FakeBackend {
         self.links.fetches.take_peak()
     }
 
+    /// The pages of block listings answered so far (D135).
+    pub fn block_pages_listed(&self) -> usize {
+        self.links.pages_listed.load(Ordering::SeqCst)
+    }
+
     /// [`FakeBackend::take_peak_block_fetches`] for file uploads.
     pub fn take_peak_uploads(&self) -> usize {
         self.links.uploads.take_peak()
@@ -1654,6 +1664,19 @@ impl FakeBackend {
         )
     }
 
+    /// The blocks of a revision, from its size.
+    fn block_count(&self, file: &LinkId, revision: &RevisionId) -> Result<u32> {
+        self.with_state(|s| {
+            let node = s
+                .nodes
+                .get(file)
+                .filter(|_| self.may_read(s, file))
+                .ok_or(BackendError::NotFound)?;
+            let size = node.revision(revision)?.size;
+            Ok(size.div_ceil(s.block_size as u64) as u32)
+        })
+    }
+
     /// One listed block into `buf`: a round trip and its transfer.
     async fn fetch_listed_into(
         &self,
@@ -1818,6 +1841,20 @@ impl Backend for FakeBackend {
             .revision(file, revision)
             .set_count(blocks.len() as u32);
         Ok(blocks)
+    }
+
+    /// The number of blocks as the adapter takes it, from the node, when
+    /// `blocks` was not asked.
+    async fn locate_block(&self, file: &LinkId, revision: &RevisionId, index: u32) -> Result<()> {
+        let (kept, pages) = self.block_pages(file, revision);
+        if kept.count().is_none() {
+            kept.set_count(self.block_count(file, revision)?);
+        }
+        self.links.block_lists.locate(&kept, &pages, index).await
+    }
+
+    fn block_located(&self, file: &LinkId, revision: &RevisionId, index: u32) -> bool {
+        self.links.block_lists.located(file, revision, index)
     }
 
     async fn fetch_block(&self, file: &LinkId, revision: &RevisionId, index: u32) -> Result<Bytes> {
@@ -2304,11 +2341,11 @@ impl Photos for FakeBackend {
         })
     }
 
-    async fn fetch_thumbnails(
+    async fn locate_thumbnails(
         &self,
         volume: &str,
         thumbnails: &[ThumbnailRef],
-    ) -> Result<Vec<Result<Bytes>>> {
+    ) -> Result<Vec<LocatedThumbnail>> {
         self.delay().await;
         self.enter(FakeOp::Thumbnails, 1).await?;
         if volume != PHOTOS_VOLUME {
@@ -2320,10 +2357,57 @@ impl Photos for FakeBackend {
                 thumbnails.len()
             )));
         }
+        let now = tokio::time::Instant::now();
+        let mut tokens = self.links.thumbnail_tokens.lock();
+        let (issued, good) = &mut *tokens;
+        good.retain(|_, issued| now.duration_since(*issued) < THUMBNAIL_URL_TTL);
+        Ok(thumbnails
+            .iter()
+            .map(|thumbnail| {
+                *issued += 1;
+                let token = format!("fake-token-{issued}");
+                good.insert(token.clone(), now);
+                LocatedThumbnail {
+                    thumbnail: thumbnail.clone(),
+                    url: Some(ThumbnailUrl {
+                        url: format!("fake:{}", thumbnail.id),
+                        token,
+                    }),
+                }
+            })
+            .collect())
+    }
+
+    async fn fetch_thumbnails(
+        &self,
+        volume: &str,
+        thumbnails: &[LocatedThumbnail],
+    ) -> Result<Vec<Result<Bytes>>> {
+        self.delay().await;
+        self.enter(FakeOp::FetchThumbnails, 1).await?;
+        if volume != PHOTOS_VOLUME {
+            return Err(BackendError::NotFound);
+        }
+        let now = tokio::time::Instant::now();
+        let good = |url: &ThumbnailUrl| {
+            let tokens = self.links.thumbnail_tokens.lock();
+            let issued = tokens.1.get(&url.token);
+            issued.is_some_and(|issued| now.duration_since(*issued) < THUMBNAIL_URL_TTL)
+        };
         self.with_state(|s| {
             Ok(thumbnails
                 .iter()
-                .map(|wanted| {
+                .map(|located| {
+                    let wanted = &located.thumbnail;
+                    // As `ProtonBackend`: no URL is permanent, a refused
+                    // one is not.
+                    let url = located.url.as_ref().ok_or(BackendError::NotFound)?;
+                    if !good(url) {
+                        return Err(BackendError::Transient(
+                            "the storage answered 404 for a thumbnail's URL, which may have expired"
+                                .into(),
+                        ));
+                    }
                     let thumbnail = s
                         .photo_thumbnail(&wanted.link, &wanted.revision)?
                         .ok_or(BackendError::NotFound)?;

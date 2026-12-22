@@ -6,6 +6,58 @@ entry. At the end of a session, add its entry at the top of "Session entries" (A
 
 ## Session entries
 
+- **Pins and local-only files in paced turns (2026-12-21, worktree `OptimizeContext`, after D154):** D155. A pin's and a
+  local-only file's content's metadata requests run in background turns, at most one block page a turn, no turn when a
+  block needs no request (`Backend::block_located`); downloads stay in the prefetch slot. User's choices: the 8 min
+  located margin (10 min TTL); once a file's downloads have started its turns wait for users at most 2 s (D110 / Q12 kept,
+  D110 amended). Four review rounds (user decided rounds 3 and 4): a walk that never ended when steps came over 8 min
+  apart; a local-only fetch that went on after its file was deleted or restaged; walks in progress evicted; a failed
+  manifest's page listed by the download; all fixed with tests seen failing without their fix. Full CI passed on round
+  4's code (two nits after it: a doc comment and one test's clock step, that test rerun). The user also decided: local
+  `master` stays unpushed until M7 is complete, then one `M7` commit with its decisions consolidated (D090, D129).
+- **The property tests' convergence flake (2026-12-20, worktree `OptimizeContext`, after D153):** the failure of
+  `concurrent_regression_cases` seen 2026-11-12 and in D153's full CI (device B without `/a`; 53 of 320 runs under load)
+  was a defect of the test harness: `Fleet::quiesce` ended while a background listing was queued or running (D069's
+  relist after a freed name, the case after D046's). D154: the journal counts background listings, quiescence waits for
+  them and for a refresh; two deterministic tests. 0 of 320 runs failed afterwards. Two review rounds; the second's low
+  finding, an older window in `keep_remote`, recorded (user). Found on the way: one extra event poll per engine start
+  (Next action). Full CI passed on the final code (comments changed afterwards), against the local fork copy
+  (`488b96d`). `master` fast-forwarded to it (user), not pushed.
+- **Downloads after the background turn (2026-12-20, worktree `OptimizeContext`):** D152's open limit closed, D153. Small-file
+  prefetch, Photos' thumbnail batch and, found on the way, the pending markers' reader no longer hold a turn of the gate
+  during a download or a wait for a download permit. User's choices: prefetch waits for no user request in flight before
+  it downloads; the thumbnail call split into URLs and downloads; the marker included. Found while implementing: on the
+  Proton backend `blocks()` usually makes no request, so the page with the storage URLs was listed by the download,
+  which had left the turn; `Backend::locate_block` lists it in the turn. Two review rounds: the first found that a scan
+  read could time out behind the longer prefetch queue (it now raises the download to the scan class) and that markers of
+  several trees could download at once (one permit per session again); the second found both resolved and one low limit of
+  the raise, recorded in D153. Full CI on the final code: every step passed but the unit test `concurrent_regression_cases`, the race
+  of 2026-11-12 (device B without `/a`); under load (24 runs at once) it failed in 40 of 320 runs of `2d5a400` and 53 of
+  320 with this change, a difference not significant (p about 0.14); investigated next (user). Built against the local fork
+  copy (`488b96d`), not the pin. The Proton adapter's `locate_block` and split thumbnail call
+  were not run on the real account.
+- **Event sync before prefetch (2026-12-19/20, paused once by the user for a reboot; worktree `OptimizeContext`):** CI.3's
+  finding fixed (user: both fixes). Prefetch takes a turn only for a request, the event sync's steps go before waiting
+  guesses, Photos' event pass too (user, from the review), D152. Found on the way and fixed: an older deadlock between
+  the thumbnail batch (slot, then turn) and small-file prefetch (turn, then slot) that would have stopped all background
+  work. Two review rounds: the first found that the deadlock's fix let two requests start at once after a wait for the
+  slot (now spaced from the request); the second found nothing important, its wording points are in the documents. Open:
+  both tasks still wait for a download in their turn (user: a task of its own, `TODO.md`). Full CI passed on the final
+  code (16 of 16, 634 s; documents changed afterwards), against the local fork copy (`488b96d`), not the pin. CI.3's
+  four runs in the old order: 649 s before, 192 s now. Slow `read_disk` warnings (about 480 ms per 4 MiB block) in
+  daemon logs of debug builds are older than this change (same with a binary of 2026-12-16).
+- **CI speed-up (2026-12-17 to 19, worktree `OptimizeContext`):** CI.4 first (user), then CI.1 and CI.2 merged with it.
+  A full run had hung for about 100 minutes in `bulk_read`: a Flatpak app started meanwhile held a copy of the test's mount, so
+  the FUSE session never ended; the tests' unmount now fails after 10 s (`unmount_within`). Found while merging, with
+  stubs: an interrupted `ci.sh` left its lanes running, which started further scenarios after the locks were free, and
+  its release build; one exit handler now ends all background work first. Reviews of the merged result: two rounds. The
+  first found that merged lanes (`--lanes 2` to `5`, two being the default on GitHub) had a `+` in their names, which
+  D-Bus refuses in a socket's path; the second found nothing important, and its four minor points were fixed without a
+  third round (user). Full runs, all passed: six lanes 595 s and, on the final commit `25c6fa4`, 577 s; two lanes
+  1723 s. All of them built against the local fork copy (`488b96d`), not the pin. `master` fast-forwarded to `25c6fa4`,
+  not pushed; the two agent worktrees removed. Then CI.3 (`docs/reports/ci3-second-waits.md`): `a1 [second]` waited for
+  device A, whose event sync queued behind prefetch turns for files already cached; proven by a run with prefetch off
+  (435 s to 49 s).
 - **DS follow-ups and reviews (2026-12-16/17, paused once by the user; worktree `OptimizeContext`):** after the DS run:
   the journal store moved under `engine/`; the decision log and the
   design split into one file per entry and per section (D149, `scripts/decision-index.sh`, `scripts/design-cite.sh`);

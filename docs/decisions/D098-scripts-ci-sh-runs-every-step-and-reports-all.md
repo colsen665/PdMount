@@ -1,5 +1,6 @@
 # D098 — `scripts/ci.sh` runs every step and reports all failures, with one locked scenario root per checkout; multi-task requests follow `docs/multi-task-runs.md`
-- **Status:** accepted; amended 2026-12-16 (user): every code change is reviewed independently
+- **Status:** accepted; amended 2026-12-16 (user): every code change is reviewed independently; amended 2026-12-17
+  (user): one locked scenario root per lane
 - **Decided by:** user
 - **Date:** 2026-11-12
 - **Context:** In the M5 agent session two full CI runs (about 35 minutes each) lost their scenario half, because
@@ -22,6 +23,15 @@
     commits and follow-up tasks outside a run. The review repeats on each round of fixes until a round finds nothing
     above a nit; a third round needs the user. Commits that change only documentation are exempt. Reason: the DS run's
     fix commits (D148's retry, the journal move, two check scripts) were checked only by their own tests and CI.
+  - Amended (user, 2026-12-17): "one locked scenario root per checkout" becomes one locked root per lane. The full
+    run's scenarios run in lanes at once (CI.1, `docs/plans/ci-speed.md`), each with its own root,
+    `/dev/shm/pdmount-ci-<cksum>-lane-<name>` (with `SCENARIO_ROOT` set: its subdirectory `lane-<name>`, and the root
+    itself locked too), each private, refused when a symlink or another user's, and locked by its `.lock` as before;
+    the checkout's `target/ci.lock` stays. Each lane is one step in the summary, runs to its end when another fails,
+    and keeps its scenario logs in `target/ci/scenarios/<lane>/`; `--lanes <n>` sets the count (default: the number
+    of lane lists, at most `nproc / 2`), `--lanes 1` is the order before lanes in one root; `--full` stays one lane.
+    Reason: the scenarios took 90–94 % of a 51–61 min full run, bound by timers rather than CPU; in six lanes the
+    full run took 11–13 minutes on the development machine (measurements in CI.1's commit message).
 - **Alternatives:** Full CI inside every agent: about 35 minutes per task, more load and more flaky tests, and the merged
   result still needs its own run. Keeping `set -e` and rerunning failed runs: loses the rest of the run each time.
 - **Consequences:** A failing run takes as long as a passing one unless `--fail-fast` is given. Roots of removed worktrees

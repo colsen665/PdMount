@@ -65,6 +65,8 @@ pub trait Backend: Send + Sync + 'static {
     async fn get_nodes(&self, ids: &[LinkId]) -> Result<Vec<Option<RemoteNode>>>;
     async fn get_nodes_checked(&self, ids: &[LinkId]) -> Result<Vec<NodeLookup>>; // Found, Absent or Degraded (D113); default from get_nodes
     async fn blocks(&self, file: &LinkId, rev: &RevisionId) -> Result<Vec<BlockInfo>>; // {index, plain_size?}
+    async fn locate_block(&self, file: &LinkId, rev: &RevisionId, idx: u32) -> Result<()>; // one step of the metadata requests of a block's download, ahead of it: at most one page (D153, D155); required
+    fn block_located(&self, file: &LinkId, rev: &RevisionId, idx: u32) -> bool; // whether that download would ask for nothing; no request (D155); required
     async fn fetch_block(&self, file: &LinkId, rev: &RevisionId, idx: u32) -> Result<Bytes>; // verified plaintext; default over fetch_block_into (probes, tests)
     async fn fetch_block_into(&self, file: &LinkId, rev: &RevisionId, idx: u32, buf: &mut [u8])
         -> Result<usize>;                    // into a pool slot (§6.2); required, every backend and wrapper implements it

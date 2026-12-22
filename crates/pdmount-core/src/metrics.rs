@@ -158,6 +158,7 @@ ops! {
     BackendListChildren = "backend_list_children",
     BackendGetNodes = "backend_get_nodes",
     BackendBlocks = "backend_blocks",
+    BackendLocateBlock = "backend_locate_block",
     BackendFetchBlock = "backend_fetch_block",
     BackendFetchBlockInto = "backend_fetch_block_into",
     BackendUploadNew = "backend_upload_new",
@@ -408,6 +409,24 @@ impl Backend for TimedBackend {
     ) -> pdmount_backend::Result<Vec<BlockInfo>> {
         self.timed(Op::BackendBlocks, self.inner.blocks(file, revision))
             .await
+    }
+
+    async fn locate_block(
+        &self,
+        file: &LinkId,
+        revision: &RevisionId,
+        index: u32,
+    ) -> pdmount_backend::Result<()> {
+        self.timed(
+            Op::BackendLocateBlock,
+            self.inner.locate_block(file, revision, index),
+        )
+        .await
+    }
+
+    /// No request: not timed, not counted.
+    fn block_located(&self, file: &LinkId, revision: &RevisionId, index: u32) -> bool {
+        self.inner.block_located(file, revision, index)
     }
 
     async fn fetch_block_into(

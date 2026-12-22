@@ -24,29 +24,97 @@
 
 | Mechanism | Behaviour | Budget |
 |---|---|---|
-| Listing prefetch | On a user opendir, once per directory per mount, background-list subdirectories to depth 2 | 32 listings per trigger, prefetch priority |
-| Small-file prefetch | Files ≤ 256 KiB in that directory are fetched into the block cache | 16 MiB per directory |
+| Listing prefetch | On a user opendir, once per directory per mount, background-list subdirectories to depth 2. One that is gone, or was listed meanwhile, takes no turn and does not count; the walk goes on below a listed one (D152) | 32 listings per trigger, prefetch priority |
+| Small-file prefetch | Files ≤ 256 KiB in that directory are fetched into the block cache, one after the other: the block list and the first missing block's storage URL in a background turn, then, once no request of a user is in flight, the blocks without one, in the prefetch download slot (D153). No turn for a file that needs no request: one deleted or changed meanwhile, or whose block list and blocks are all here. Prefetch does not touch cached blocks: they are not read into RAM, nor does their place in the cache's LRU change (D152) | 16 MiB per directory |
 | Sequential readahead | A per-handle detector (`readahead.rs`) prefetches the next 2 blocks (8 MiB) once the handle's reads, each starting where the one before ended, cross into the next block, and 4 (16 MiB) once they crossed two (D135). Reads within one block start nothing: a player reads the head, then jumps to the index at the end, and the kernel's 128 KiB reads are adjacent at once, so a readahead started there competed with that jump (first frame twice as late). The crossing read starts the readahead before it waits for its own block. None for scan reads (06-read-path.md §6.4) | readahead permits |
-| Pins (`pdmount pin <path>`, D060) | Every file at or below the path is downloaded and kept, and new revisions are fetched as the tree learns of them. One background task looks at the tree when woken (pin, unpin, a listing or event that changed nodes, a rename, a removal, an upload), at the start and every 5 minutes: it pins the current revision of each clean remote file, lets go of the others, lists unlisted pinned folders depth first, then fetches what is missing: a file's block list in a background turn, its blocks at prefetch priority without one (D120), bounded by the prefetch download slot (06-read-path.md §6.4). Failures back off like the journal, without parking; it waits while offline or needing a login. A pin follows its inode; a file replacing a pinned one takes the pin over (atomic save); deleting the node deletes the pin | Not counted against `cache.max_bytes`, reported apart. `pin` is refused when what is known of the path does not fit in the free disk space less 1 GiB; the fetcher stops below 1 GiB free, with a WARN |
+| Pins (`pdmount pin <path>`, D060) | Every file at or below the path is downloaded and kept, and new revisions are fetched as the tree learns of them. One background task looks at the tree when woken (pin, unpin, a listing or event that changed nodes, a rename, a removal, an upload), at the start and every 5 minutes: it pins the current revision of each clean remote file, lets go of the others, lists unlisted pinned folders depth first, then fetches what is missing: every metadata request of a file in background turns, one page of the block listing per turn (plain turns before the file's first download; after it, turns that wait for user requests at most 2 s, D110's Q12), and its blocks at prefetch priority without one (D120, D155), bounded by the prefetch download slot (06-read-path.md §6.4). Failures back off like the journal, without parking; it waits while offline or needing a login. A pin follows its inode; a file replacing a pinned one takes the pin over (atomic save); deleting the node deletes the pin | Not counted against `cache.max_bytes`, reported apart. `pin` is refused when what is known of the path does not fit in the free disk space less 1 GiB; the fetcher stops below 1 GiB free, with a WARN |
 
 Background API work (listing prefetch, small-file prefetch, the event loop and refresh listings, 09-sync-engine.md §9) is paced (D027): one request at a time,
 at most two starts per second, and none while a foreground listing or read is in flight. With further roots these count over the
 session, all trees together (06-read-path.md §6.4, "Per session"). Proton rate-limits bursts with
 HTTP 429, and the SDK's retry back-off exceeds the 20 s metadata deadline, so unpaced prefetch turns into EIO for users.
 
-How the gate works (`gate.rs`, D120): a turn is a place in one queue, held for the spacing and the request only. Work waits for
-the foreground to end before it queues, and again, out of the queue, when a request came meanwhile, so a waiting guess never
-holds up anything behind it. A turn holds metadata requests only: block downloads (readahead, a pin's blocks, Photos'
-thumbnails, whose URL request starts in a turn) are bounded by the download permits (06-read-path.md §6.4) instead, so no turn lasts a
-download of many MiB. The event sync is not a guess: each of its steps (a poll, a `get_nodes` batch, a listing of an event
-page, a fresh cursor) waits for the foreground at most 2 s (`EVENT_PATIENCE`), then takes its place in the queue and the
-spacing like any turn, so remote changes arrive under a steady load in any tree, at the same pacing. Refresh listings (09-sync-engine.md §9.4),
-prefetch, pins' block lists and the pending markers' reads stay plain turns. No rate goes up: a patient turn stops waiting
-only for users, never for the queue or the spacing, and a pin's blocks go one at a time. The one overlap is a thumbnail
-batch's URL request, which may still run when the next metadata turn starts (two in flight at most, starts still 500 ms
-apart). The refresh task is one of the engine's background tasks, so a stop ends it; it ends by itself when the
-tree's root is gone or refused (a revoked share), with the refresh still owed (no cursor stored) and the tree left to the
-daemon to remove.
+How the gate works (`gate.rs`, D120, D152): a turn is a place in a queue, held for the spacing and the request only.
+Work waits for the foreground to end before it queues, and again, out of the queues, when a request came meanwhile, so
+a waiting guess never holds up anything behind it. There are two queues. Guesses (everything below that takes a plain
+turn) wait in their own, first come, first served, and only the one at its front stands in the queue for the next
+start. The steps of the event sync stand there directly, and the front guess gives way while one of them waits,
+keeping its place before the other guesses. So a step waits for the steps before it and at most the one turn under
+way, not for the guesses queued; the guesses get few turns while a backlog of events lasts, those in the gaps between
+two steps. A guess is asked again right before its turn would start whether it still needs a request; if not, it
+leaves without spending the spacing. A turn of this gate holds metadata requests only, never a download from storage
+nor a wait for a download permit (D153): block downloads (readahead, small-file prefetch, a pin's blocks, a pending
+marker's block, Photos' thumbnails) are bounded by the download permits (06-read-path.md §6.4) instead, so no turn
+lasts as long as a download. The event sync is not a guess: each of its steps (a poll, a `get_nodes` batch, a listing
+of an event page, a fresh cursor) waits for the foreground at most 2 s (`EVENT_PATIENCE`), then queues for the next
+start and keeps the spacing like any turn, so remote changes arrive under a steady load in any tree and behind any
+amount of prefetch, at the same pacing. The same holds for the requests of a Photos event pass
+(14-cli-socket-operations.md §14.5.4); its timeline read, names and thumbnails are guesses. It holds as well for the
+block page turns of a pin or of a local-only file's content once the file's downloads have started (D155): a pin
+downloads during user requests (D110, Q12), so a page it lists again then (or the manifest's walk again, its block
+list dropped meanwhile) waits for them at most 2 s and goes before the waiting guesses; the turns before the file's
+first download (its layout and the manifest's walk) are guesses and wait for a gap, as between files. Turns with a
+time limit
+(`background_within`: scan reads on their own gate, and what a user waits for in Photos) queue for the next start too,
+in the order asked, behind at most one guess: after the limit they go ahead without a turn, and behind all the
+guesses, or giving way to a sync's steps, they would do so more often. Refresh listings (09-sync-engine.md §9.4),
+prefetch, pins' and local-only files' block pages before the file's first download, and the pending markers' reads
+stay plain turns. No rate goes up: a patient turn stops
+waiting only for users, never for the turns before it or the spacing, and a pin's blocks go one at a time. Work that
+holds a download permit never waits for a turn either, so the two cannot wait for each other.
+
+What follows a turn (D153):
+
+- *Small-file prefetch* waits until no foreground request is in flight (`Gate::quiet`), holding neither a turn nor a
+  download slot, checks again that the file still needs the block, and downloads it at prefetch priority. Only a
+  foreground request that starts later, also while the download is queued for the slot, may overlap with it.
+- *Photos' thumbnails:* the batch's URL request runs in the turn; the batch waits for the prefetch slot after it.
+- *A pending marker:* its block list and storage URL in the turn, its one block after it, one marker at a time over the
+  session (`SessionLimits::markers`).
+- *Pins and local-only files' content* (07-write-path.md §7.7) download each block at once after the turns its metadata
+  needs, or without one, also during a user's requests (D120, D151, D155).
+
+The turn of a small file or a marker also covers the page of the block listing with the block's storage URL
+(`Backend::locate_block`, 06-read-path.md §6.1), so the download makes no metadata request. Exceptions: a URL older than
+10 minutes at the download, or one the storage refuses as expired, is asked for again by the download; a file of more
+than 20 blocks (only with a raised `prefetch_small_files`) has its other pages listed by its downloads.
+
+Pins and local-only files' content make all their metadata requests in turns, at most one block page per turn (D155):
+
+- *The first turn* of a file without its layout lists the page of block 1; each next turn lists the next page the
+  manifest lacks, and once every hash is known the manifest is verified in that turn and the layout (the block sizes)
+  taken. With a claimed count, a file of up to 20 blocks takes one turn, as before, and one of `n` pages `n` turns,
+  0.5 s apart at least, before its first download: a 1 GiB file (256 blocks, 13 pages) about 6 s from the first turn to the 13th. Without a count the
+  end shows only as a page shorter than 20, so a file of a multiple of 20 blocks takes one turn more, for the empty
+  page past its end. The manifest's walk no longer runs as a burst beside the first download.
+- *The verifying turn* may make more than its page: the signer's keys for the manifest, and on the Proton backend
+  without claimed block sizes, the layout's own requests: the node (`get_node`) and the sizes of the listed revision
+  (`listed_block_sizes`, a revision listing when the answer carries none; 06-read-path.md §6.1). While the count is
+  not known, each turn's step also asks for the node, for its claimed sizes (from the SDK's node cache when it has it).
+- *Before each block's download* the task asks the backend, without a request, whether the download would make one
+  (`Backend::block_located`): a storage URL listed less than 8 minutes ago (the 10 minutes of 06-read-path.md §6.1 less
+  a fifth, left for the wait for the prefetch slot) and the manifest verified. If so, no turn is taken; otherwise one
+  turn lists the block's page again, whose hashes must equal the verified ones (no new verification). So a URL that
+  expired behind slow downloads is asked for in a turn, not by the download. With a layout from the store (after a
+  restart) the manifest is not verified in this session: the first missing block takes the walk's turns, `n` for `n`
+  pages, before its download, and one more when its own URL is older than 8 minutes by the end of the walk (its page
+  is listed again only after the verification, so turns far apart still end the walk).
+- *Under user load:* the turns before a file's first download wait for a gap in user requests; once its downloads
+  have started, a turn waits for them at most 2 s (`background_patient_if`, `STARTED_PATIENCE`), as described above.
+- Left to the download: a URL that ages past 10 minutes during its wait for the prefetch slot (more than 2 minutes, a
+  slot held by a hanging download), and a URL the storage refuses as expired, which the SDK's downloader refreshes
+  (`docs/sdk-patches.md`, P2). A server that answers fewer blocks than asked for can make a turn list two pages, and
+  with a count makes the walk take a turn per answer: more than `n` turns for `n` pages.
+- *A walk in progress* (a block located, the manifest not verified) stays in the backend's block-list cache beyond
+  its 256 revisions however old its URLs, up to 16 walks, those stepped last: turns that a user's load pushes more
+  than 10 minutes apart go on with the walk instead of starting it again.
+- *A local-only file deleted or replaced* during its fetch has nothing more fetched once its staging is dropped (no
+  longer known to the kernel): the fetch stops before the next block's turns and its download, and a turn it waits
+  for is not taken.
+
+The refresh task is one of the engine's background tasks, so a stop ends it; it ends by itself when the tree's root is
+gone or refused (a revoked share), with the refresh still owed (no cursor stored) and the tree left to the daemon to
+remove.
 
 ## 5.4 Kernel caching
 

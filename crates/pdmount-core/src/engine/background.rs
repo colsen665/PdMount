@@ -4,6 +4,32 @@ use super::*;
 use crate::events::Revalidated;
 use pdmount_backend::BackendError;
 
+/// A listing spawned in the background, counted by the journal from its
+/// start until this is dropped: when the listing ends or fails, or its task
+/// is aborted. A drain waits for the journal's entries only; the count tells a test that
+/// waits for quiet whether a listing is still to come (D154).
+pub(crate) struct CountedListing(Arc<Engine>);
+
+impl CountedListing {
+    /// Counts one more listing; create it before spawning the task, so no
+    /// moment shows the listing as not running.
+    pub(crate) fn start(engine: &Arc<Engine>) -> Self {
+        engine.journal.listing_started();
+        Self(Arc::clone(engine))
+    }
+
+    /// One that [`crate::journal::Journal::take_listings`] counted already.
+    pub(super) fn taken(engine: &Arc<Engine>) -> Self {
+        Self(Arc::clone(engine))
+    }
+}
+
+impl Drop for CountedListing {
+    fn drop(&mut self) {
+        self.0.journal.listing_ended();
+    }
+}
+
 impl Engine {
     /// Asks for `dirs` to be listed again, in the background. The store
     /// keeps them until each is listed, so a stop or crash before that

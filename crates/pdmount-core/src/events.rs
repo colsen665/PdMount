@@ -31,7 +31,8 @@
 //! The steps of a sync (a poll, a `get_nodes` batch, a listing) take turns
 //! of the session's gate that wait for user requests at most
 //! [`EVENT_PATIENCE`] ([`crate::gate::Gate::background_patient`]), so a
-//! steady load in one tree cannot stop every tree's sync (D120).
+//! steady load in one tree cannot stop every tree's sync (D120), and go
+//! before the guesses that wait for a turn, such as prefetch (D152).
 
 use crate::engine::{Engine, MY_FILES_VOLUME};
 use crate::errors::{CoreError, Result};

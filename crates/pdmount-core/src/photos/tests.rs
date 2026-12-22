@@ -12,7 +12,7 @@ use bytes::Bytes;
 use pdmount_backend::UploadSource;
 use pdmount_backend::fake::{FakeBackend, FakeThumbnail};
 use pdmount_backend::photos::{
-    PhotosVolume, RelatedPhoto, TIMELINE_PAGE, ThumbnailRef, TimelineItem, tag,
+    LocatedThumbnail, PhotosVolume, RelatedPhoto, TIMELINE_PAGE, ThumbnailRef, TimelineItem, tag,
 };
 use std::sync::atomic::AtomicUsize;
 
@@ -532,6 +532,9 @@ async fn live_photos_from_the_fake() {
 struct Counting {
     fake: FakeBackend,
     references: Arc<AtomicUsize>,
+    located: Arc<AtomicUsize>,
+    /// When the last batch's URLs were asked for.
+    located_at: Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>,
     fetches: Arc<AtomicUsize>,
 }
 
@@ -540,6 +543,8 @@ impl Counting {
         Self {
             fake: fake.clone(),
             references: Arc::default(),
+            located: Arc::default(),
+            located_at: Arc::default(),
             fetches: Arc::default(),
         }
     }
@@ -577,10 +582,20 @@ impl Photos for Counting {
         self.fake.thumbnail_ref(volume, link, revision).await
     }
 
-    async fn fetch_thumbnails(
+    async fn locate_thumbnails(
         &self,
         volume: &str,
         thumbnails: &[ThumbnailRef],
+    ) -> pdmount_backend::Result<Vec<LocatedThumbnail>> {
+        self.located.fetch_add(1, Ordering::SeqCst);
+        *self.located_at.lock() = Some(tokio::time::Instant::now());
+        self.fake.locate_thumbnails(volume, thumbnails).await
+    }
+
+    async fn fetch_thumbnails(
+        &self,
+        volume: &str,
+        thumbnails: &[LocatedThumbnail],
     ) -> pdmount_backend::Result<Vec<pdmount_backend::Result<Bytes>>> {
         self.fetches.fetch_add(1, Ordering::SeqCst);
         self.fake.fetch_thumbnails(volume, thumbnails).await
@@ -651,6 +666,153 @@ fn thumbnail_of(dir: &std::path::Path, size: &str, name: &str) -> (u32, u32, Str
         text("Thumb::URI"),
         text("Thumb::MTime"),
     )
+}
+
+/// A batch that waits for its turn does not hold the prefetch download
+/// slot: work that holds a download permit never waits for a turn, or it and
+/// a turn's holder that wants the permit would wait for each other for good
+/// (D152, D153).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thumbnail_batch_waits_for_its_turn_without_the_download_slot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fake = FakeBackend::new();
+    add(&fake, "IMG_1.jpg", MARCH_2023).await;
+    let setup = open_tree_with(
+        &fake,
+        dir.path(),
+        Arc::new(fake.clone()),
+        Some(thumbnails_in(dir.path())),
+        Config::default(),
+    )
+    .await;
+    let tree = &setup.tree;
+    tree.read_timeline().await.expect("timeline");
+    fetch_all(tree, (2023, 3)).await;
+    let year = ino_of(tree, ROOT_INO, "2023");
+    let march = ino_of(tree, year, "03");
+    assert_eq!(names(tree, march).len(), 1);
+    // In the queue: the photo's reference, the guess, then the batch.
+    let turn = tree.gate.background().await;
+    let batch = tokio::spawn({
+        let tree = Arc::clone(tree);
+        async move { run_thumbnails(&tree).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let guess = tokio::spawn({
+        let tree = Arc::clone(tree);
+        async move {
+            let _turn = tree.gate.background().await;
+            // A request, during which the batch gets ready.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let slot = tree.cache.download_slot(Priority::Prefetch).await;
+            drop(slot.expect("slot"));
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(turn);
+    let both = async {
+        guess.await.expect("guess");
+        batch.await.expect("batch");
+    };
+    tokio::time::timeout(Duration::from_secs(10), both)
+        .await
+        .expect("neither waits for the other");
+    assert_eq!(thumbnail_files(dir.path(), "normal").len(), 1);
+}
+
+/// A tree with one photo in March 2023, named, its month opened once, its
+/// Photos API counted and its thumbnails on; turns are 500 ms apart and the
+/// clock is paused from here on. Returns the month's inode too.
+async fn one_opened_photo(fake: &FakeBackend, dir: &std::path::Path) -> (Setup, Counting, Ino) {
+    add(fake, "IMG_1.jpg", MARCH_2023).await;
+    let counting = Counting::new(fake);
+    let setup = open_tree_with(
+        fake,
+        dir,
+        Arc::new(counting.clone()),
+        Some(thumbnails_in(dir)),
+        Config::default(),
+    )
+    .await;
+    let tree = &setup.tree;
+    tree.read_timeline().await.expect("timeline");
+    fetch_all(tree, (2023, 3)).await;
+    let year = ino_of(tree, ROOT_INO, "2023");
+    let march = ino_of(tree, year, "03");
+    assert_eq!(names(tree, march).len(), 1);
+    tree.gate.set_interval(Duration::from_millis(500));
+    tokio::time::pause();
+    (setup, counting, march)
+}
+
+/// A batch asks for its URLs in its turn and ends it: it waits for the
+/// download slot without one, so the next turn starts 500 ms after the
+/// batch's, however long the slot takes (D153).
+#[tokio::test]
+async fn a_thumbnail_batch_waits_for_the_download_slot_without_a_turn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fake = FakeBackend::new();
+    let (setup, counting, _) = one_opened_photo(&fake, dir.path()).await;
+    let tree = &setup.tree;
+    let slot = tree.cache.download_slot(Priority::Prefetch).await;
+    let slot = slot.expect("slot");
+    let batch = tokio::spawn({
+        let tree = Arc::clone(tree);
+        async move { run_thumbnails(&tree).await }
+    });
+    // The reference's turn, then the batch's at 0.5 s.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(counting.located.load(Ordering::SeqCst), 1);
+    let request = counting.located_at.lock().expect("a request");
+    let step = {
+        let turn = tree.gate.background_patient(Duration::ZERO);
+        let turn = tokio::time::timeout(Duration::from_secs(5), turn).await;
+        drop(turn.expect("the batch holds its turn"));
+        tokio::time::Instant::now()
+    };
+    // Still spaced; the timer may add 1 ms.
+    let spaced = step - request;
+    assert!(
+        (Duration::from_millis(500)..=Duration::from_millis(501)).contains(&spaced),
+        "the next turn {spaced:?} after the request"
+    );
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(!batch.is_finished());
+    assert_eq!(counting.counts(), (1, 0), "no download without the slot");
+    drop(slot);
+    batch.await.expect("batch");
+    assert_eq!(counting.counts(), (1, 1));
+    assert_eq!(counting.located.load(Ordering::SeqCst), 1, "one request");
+    assert_eq!(thumbnail_files(dir.path(), "normal").len(), 1);
+}
+
+/// A thumbnail whose URL expired while the batch waited for the download
+/// slot is not refused for the session: the month's next open fetches it
+/// with a new URL (D153).
+#[tokio::test]
+async fn a_thumbnail_whose_url_expired_is_tried_again_at_the_next_open() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fake = FakeBackend::new();
+    let (setup, counting, march) = one_opened_photo(&fake, dir.path()).await;
+    let tree = &setup.tree;
+    let slot = tree.cache.download_slot(Priority::Prefetch).await;
+    let slot = slot.expect("slot");
+    let batch = tokio::spawn({
+        let tree = Arc::clone(tree);
+        async move { run_thumbnails(&tree).await }
+    });
+    tokio::time::sleep(Duration::from_secs(31 * 60)).await;
+    assert_eq!(counting.counts(), (1, 0));
+    drop(slot);
+    batch.await.expect("batch");
+    assert_eq!(counting.counts(), (1, 1));
+    assert!(thumbnail_files(dir.path(), "normal").is_empty());
+    let queued = tree.thumbnailer().expect("thumbnails on").next_batch();
+    assert!(queued.is_none(), "not asked for again by itself");
+    names(tree, march);
+    run_thumbnails(tree).await;
+    assert_eq!(counting.counts(), (2, 2));
+    assert_eq!(thumbnail_files(dir.path(), "normal").len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -906,10 +1068,18 @@ impl Photos for Scripted {
         self.fake.thumbnail_ref(volume, link, revision).await
     }
 
-    async fn fetch_thumbnails(
+    async fn locate_thumbnails(
         &self,
         volume: &str,
         thumbnails: &[ThumbnailRef],
+    ) -> pdmount_backend::Result<Vec<LocatedThumbnail>> {
+        self.fake.locate_thumbnails(volume, thumbnails).await
+    }
+
+    async fn fetch_thumbnails(
+        &self,
+        volume: &str,
+        thumbnails: &[LocatedThumbnail],
     ) -> pdmount_backend::Result<Vec<pdmount_backend::Result<Bytes>>> {
         self.fake.fetch_thumbnails(volume, thumbnails).await
     }
@@ -1070,6 +1240,61 @@ async fn a_photo_deleted_between_two_pages_ends_no_read() {
     drop(setup);
     let setup = open_tree(&fake, dir.path()).await;
     assert_eq!(setup.tree.status().photos, count - 1);
+}
+
+/// A pass over the Photos volume's events goes before the guesses that wait
+/// for a turn, with its node reads and its search of the whole timeline;
+/// names stay a guess (D152).
+#[tokio::test]
+async fn photos_events_do_not_wait_for_queued_guesses() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fake = FakeBackend::new();
+    let mut first = None;
+    for index in 0..TIMELINE_PAGE + 5 {
+        let name = format!("P{index:04}.jpg");
+        let link = add(&fake, &name, MARCH_2023 + index as i64).await;
+        first.get_or_insert(link);
+    }
+    let first = first.expect("a photo");
+    let setup = open_tree(&fake, dir.path()).await;
+    let tree = &setup.tree;
+    tree.read_timeline().await.expect("timeline");
+    fetch_all(tree, (2023, 3)).await;
+    tree.poll_events().await.expect("events");
+    let photos = fake.photos_tree().expect("tree");
+    photos
+        .rename(&first, None, "renamed.jpg", None)
+        .await
+        .expect("rename");
+    add(&fake, "new.jpg", JULY_2023).await;
+    // Not in the timeline: both its pages are read.
+    let stranger = draft(&fake, "draft.jpg").await;
+
+    tree.gate.set_interval(Duration::from_millis(500));
+    tokio::time::pause();
+    let guesses: Vec<_> = (0..100)
+        .map(|_| {
+            let tree = Arc::clone(tree);
+            tokio::spawn(async move { drop(tree.gate.background().await) })
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let asked = tokio::time::Instant::now();
+    tree.poll_events().await.expect("events");
+    // A poll, the changed node, the new nodes and two pages: five turns.
+    let took = asked.elapsed();
+    assert!(took <= Duration::from_secs(3), "the pass took {took:?}");
+    let year = ino_of(tree, ROOT_INO, "2023");
+    assert_eq!(names(tree, ino_of(tree, year, "07")), ["new.jpg"]);
+    let march = names(tree, ino_of(tree, year, "03"));
+    assert!(march.contains(&"renamed.jpg".to_owned()));
+    assert!(tree.strangers.lock().contains(&stranger));
+    // Names wait behind the guesses asked for before them.
+    let asked = tokio::time::Instant::now();
+    tree.fetch_nodes(&[first]).await.expect("names");
+    let took = asked.elapsed();
+    assert!(took >= Duration::from_secs(40), "names after {took:?}");
+    assert!(guesses.iter().all(|guess| guess.is_finished()));
 }
 
 /// Finding 4: a photo whose node cannot be decrypted is kept as it was:

@@ -1,5 +1,5 @@
 # D151 — A file kept by the conflict rule keeps its content across a restart: its store row keeps the drive revision it reads from
-- **Status:** proposed
+- **Status:** proposed; amended by D155 (the fetch's metadata requests in turns, one block page per turn)
 - **Decided by:** claude
 - **Date:** 2026-12-16
 - **Context:** found by the second review of D150 with an engine probe. A remote delete of a file, or of a folder above
@@ -63,7 +63,9 @@
     reachable. A revision the drive refuses with `NotFound` (trash emptied, share gone) cannot be fetched: a warning is
     logged, the file keeps its size and its reads fail, and the next start tries once more.
   - The task works one file at a time: the block list in a background turn of the gate (D027), the blocks at prefetch
-    priority within the session's download permits (D033), as pins do. A rename of a folder holding many such files
+    priority within the session's download permits (D033), as pins do. [Since D155: every metadata request in turns,
+    one page of the block listing per turn, as pins; each block of the revision is downloaded into the cache located
+    right before its download, then the staging block is materialized from the cache.] A rename of a folder holding many such files
     queues them all; each is fetched in turn. A `.pdignore` change alone reclassifies no existing file (07-write-path.md
     §7.7), so it starts nothing.
   - Renamed back to a name the rules do not match, the file is a pending upload and uploads its staging; a rename back

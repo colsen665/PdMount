@@ -15,7 +15,7 @@ Settings for running several tasks with agents (the `orchestrate` skill, D143). 
 | Docs agents update | `docs/agent-brief.md`, "Agent rules" |
 | Brief reading list | `docs/agent-brief.md`; the task's plan section; what its `Read:` field names (T10) |
 | Quick CI | `scripts/ci.sh --quick` and the task's scenarios: `docs/agent-brief.md`, "CI" |
-| Full CI | `scripts/ci.sh`, about an hour; when: AGENTS.md "Which CI" (D084); run by the orchestrator on the merged result (`docs/multi-task-runs.md` §5) |
+| Full CI | `scripts/ci.sh`, about 12 minutes; when: AGENTS.md "Which CI" (D084); run by the orchestrator on the merged result (`docs/multi-task-runs.md` §5) |
 | CI isolation | `docs/agent-brief.md`, "CI" (D098) |
 | Worktree setup | After the base check, `scripts/seed-target.sh` seeds the agent's `target/` (`docs/multi-task-runs.md` §3 item 1, D147); exit 3: ask the user for `PDMOUNT_TARGET_SEED` |
 | Max agents | 3 |

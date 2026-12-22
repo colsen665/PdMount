@@ -30,10 +30,11 @@
 //!    with its node (name, size) and found in the timeline (its capture
 //!    time): the first page at every poll, further pages at most every
 //!    [`sync::DEEP_SEARCH_INTERVAL`]; a trashed or deleted one goes, with
-//!    its related photos; a changed one has its node read again. What
-//!    cannot be applied now waits in `pending` for the next poll, so the
-//!    cursor always moves on (D119). A `refresh` reads the whole timeline
-//!    again, keeping the names.
+//!    its related photos; a changed one has its node read again. These
+//!    requests go before the waiting guesses, as an engine's event sync
+//!    does (D152). What cannot be applied now waits in `pending` for the
+//!    next poll, so the cursor always moves on (D119). A `refresh` reads
+//!    the whole timeline again, keeping the names.
 //!
 //! Everything a stage learns is kept in the tree's store ([`rows`]), so a
 //! remount reads neither the timeline nor the names again: it continues the
@@ -64,7 +65,8 @@
 //! The model, then the directory handles or the open files; the store and
 //! the invalidation channel are leaves. No lock is held across an `.await`.
 //! Asynchronous: a background turn of the session's gate is held across
-//! one backend call and never asked for again by its holder; a scan read's
+//! one metadata request, never across a download or the wait for a download
+//! permit (D153), and never asked for again by its holder; a scan read's
 //! turn of the guard is taken before its downloads, as the engine's.
 //!
 //! # Module map

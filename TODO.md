@@ -1,20 +1,20 @@
 # TODO
 
-Last updated: 2026-12-17 (the DS run's follow-ups and their reviews are closed: D148, D150, D151; D147–D151 proposed; the CI speed-up is to be planned; the fork push and pin move wait for the user).
+Last updated: 2026-12-21 (pins and local-only files list their block pages in paced turns, D155; local `master` stays unpushed until M7 is complete, then one M7 commit with its decisions consolidated (user); D147–D151 proposed; the fork push and pin move wait for the user).
 
 ## Next action
 
 Open items only, newest first. Done items and their history: `docs/handoff-log.md`.
 
-- **CI speed-up (user, 2026-12-17):** plan tasks for the measured proposals:
-  scenarios in parallel lanes with a scenario root each (est. full run 50–61 → 12–21 min), the release build
-  overlapped with the scenarios, test binaries in parallel, per-scenario logs kept under `target/ci/` (then what
-  `a1 [second]`'s 436 s waits for). Not planned: fake-only shorter timers (user's call, conflicts with the service
-  rule); a rerun-failed option needs a decision on what counts as a D084 full run.
+- **One extra event poll per engine start (2026-12-20, proposed as a task):** `Poller::add` before `Poller::run` leaves a
+  stored `Notify` permit, so a second pass follows the first at once (D154's review; from the code and test logs).
+- **CI speed-up (user, 2026-12-17):** CI.1–CI.4 done (2026-12-19, unpushed); the full run takes about 10 min in six
+  lanes instead of 63, about 29 in two (the default on GitHub).
 - **Review D147–D151 (since 2026-12-16):** all `proposed`; the user accepts or changes them.
 - **Fork push and pin move (since 2026-12-15, with the user's agreement):** push the fork's
   `0.5/fix/block-verification`, `0.5/feat/node-verification`, `pdmount-0.5` (`488b96d`) and `pin/488b96d`, then move
-  PdMount's pin from `5cc72a7` (M7.0.5–M7.0.7c, D145, D146). PdMount `master` stays unpushed (user).
+  PdMount's pin from `5cc72a7` (M7.0.5–M7.0.7c, D145, D146). PdMount `master` stays unpushed until M7 is complete;
+  then its unpushed commits become one `M7: <title>` commit with the decisions consolidated (D090, D129; user, 2026-12-21).
 - **Rest of M7 (since 2026-12-06), planned with the user:** Q5 (watch the crypto migration), upstream PRs when the
   user says (D089), U9 (watch only, `docs/sdk-parity.md`), the M6.5 review's items marked M7 (Known gaps).
 - **Test account (2026-12-06):** `pdmount-m1/` must be uploaded again (`scripts/testdata/make-m1-dataset.sh`, by the
@@ -73,6 +73,15 @@ Documentation and code structure for task agents (D147). Specifications: `docs/p
 - [x] DS.11 Agent worktrees: local settings from any worktree; `target/` seeded by reflink
 - [x] DS.12 Stale build artifacts measured, cleaned with the user's agreement
 
+## CI tasks
+
+CI speed-up (user, 2026-12-17). Specifications: `docs/plans/ci-speed.md`.
+
+- [x] [full] CI.1 Scenario lanes in `scripts/ci.sh`, per-scenario logs kept, the release build overlapped
+- [x] CI.2 Test binaries run in parallel
+- [x] CI.3 Second-run waits: where `a1 [second]`'s time goes (report)
+- [x] CI.4 The CI's temporary files in a configured directory (`PDMOUNT_CI_TMP`; the user's value is in the local file)
+
 ## Open questions
 
 | ID | Question | How to resolve | Milestone |
@@ -100,11 +109,13 @@ Documentation and code structure for task agents (D147). Specifications: `docs/p
 
 - **PdMount:** local `master` holds M7.0.5–M7.0.7c (D145, D146) and the DS run (DS.1–DS.12, review fixes; D147,
   D148), the split of the decision log and the design (D149), and the reviewed follow-ups (D148's client, D150, D151:
-  store schema 8, which an older daemon refuses); GitHub `master` at `63b968d`, tag `v0.6.0`; nothing pushed since (user). Of the backup branches only
+  store schema 8, which an older daemon refuses), the CI speed-up (CI.1–CI.4), the gate's new order (D152), downloads after the turn (D153), the tests' quiescence (D154) and pins in paced turns
+  (D155); GitHub `master` at
+  `a66041b`, tag `v0.6.0`; nothing pushed since (user). Of the backup branches only
   `backup/m5-before-squash` is left (it resolves M5's cited hashes).
 - **Build:** the main checkout's `target/` is the seed of agent worktrees (`PDMOUNT_TARGET_SEED`,
   `scripts/seed-target.sh`), built by a full CI there; clean it only between runs (`docs/multi-task-runs.md` §8). No agent
-  worktrees are left (removed with the user's agreement, 2026-12-17).
+  worktrees are left (removed with the user's agreement, 2026-12-19).
 - **SDK fork:** GitHub has `pdmount-0.5` and `pin/5cc72a7`, which PdMount pins. Local `pdmount-0.5` at `488b96d` (P2,
   P27 amended in M7.0.5–M7.0.7a), not pushed; until the pin moves, build against it through the override
   (`docs/agent-brief.md`). The fork's working copy is still on the old 0.4 branch `pdmount`; the 0.4 branches and old
@@ -131,6 +142,9 @@ Open gaps, with pointers. ‡: details in `docs/handoff-log.md`, "Known gaps det
 - **Names:** D125 and D128 limits; a name held by a node in a local-only folder, at any depth since D151's review (user, 2026-12-17), is never freed (D116) ‡.
 - **Further trees:** path commands, `stats`, hot-path check and stale-mount `unmount --force` per tree, flush order
   (D114); cache cap across trees (D110); a volume polled twice after a keyring wait (D110); scan waits (D111).
+- **Downloads after their turn (D153):** a block that a scan read raised waits for a hanging scan download; a marker can
+  take the client's last block permit. Pins and local-only files (D155): a target older than 10 min at its download, after
+  a wait for the slot of over 2 min, or one the storage refuses (P2), is listed again by the download, outside a turn.
 - **Photos (D113, D115):** one listing per photo for thumbnails; the shared gate under load; memory, threat model,
   `PhotoTag` ‡.
 - **CLI and services:** `reset --keep-login` and another profile's mount ‡; a broken-pipe panic (M4.14) ‡; OpenRC
@@ -157,4 +171,5 @@ Open gaps, with pointers. ‡: details in `docs/handoff-log.md`, "Known gaps det
   citations §3.6, §3.8 in `docs/sdk-evaluation-narrrl.md` broken; D149: 22 bare `§` in `docs/sdk-evaluation-narrrl.md`
   and `docs/sdk-parity.md` may mean the design and were left; headings from D091 on as long as their old index rows ‡.
 - **Tests:** the CI root's leftover conflicts for m7 ‡; failures seen once under load ‡; flaky tests in
-  `docs/agent-brief.md`.
+  `docs/agent-brief.md`. The property tests' quiescence can still end inside `keep_remote`'s listing (D154, known gap;
+  user: recorded).

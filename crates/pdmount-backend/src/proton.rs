@@ -14,7 +14,8 @@
 
 use crate::block_lists::{BLOCK_PAGE_SIZE, BlockLists, Listed, Page, PageSource};
 use crate::photos::{
-    MAX_THUMBNAIL_BYTES, Photos, PhotosVolume, RelatedPhoto, ThumbnailRef, TimelineItem,
+    LocatedThumbnail, MAX_THUMBNAIL_BYTES, Photos, PhotosVolume, RelatedPhoto, ThumbnailRef,
+    ThumbnailUrl, TimelineItem,
 };
 use crate::shared::{CorePage, DegradedShare, ShareRole, SharedEntry, SharedListing, SharedWithMe};
 use crate::{
@@ -1763,6 +1764,24 @@ impl Backend for ProtonBackend {
             .collect())
     }
 
+    /// The number of blocks comes from the node when `blocks` was not asked
+    /// (a layout from the store): without it the verification would list
+    /// past the end. The node's secrets are needed for the page anyway.
+    async fn locate_block(&self, file: &LinkId, revision: &RevisionId, index: u32) -> Result<()> {
+        let kept = self.block_lists.revision(file, revision);
+        if kept.count().is_none()
+            && let Some(sizes) = self.node_block_sizes(file, revision).await?
+        {
+            kept.set_count(sizes.len() as u32);
+        }
+        let pages = self.pages(file, revision);
+        self.block_lists.locate(&kept, &pages, index).await
+    }
+
+    fn block_located(&self, file: &LinkId, revision: &RevisionId, index: u32) -> bool {
+        self.block_lists.located(file, revision, index)
+    }
+
     async fn fetch_block_into(
         &self,
         file: &LinkId,
@@ -2321,12 +2340,11 @@ impl Photos for ProtonBackend {
         }))
     }
 
-    async fn fetch_thumbnails(
+    async fn locate_thumbnails(
         &self,
         volume: &str,
         thumbnails: &[ThumbnailRef],
-    ) -> Result<Vec<Result<Bytes>>> {
-        use futures::StreamExt;
+    ) -> Result<Vec<LocatedThumbnail>> {
         if thumbnails.is_empty() {
             return Ok(Vec::new());
         }
@@ -2343,17 +2361,40 @@ impl Photos for ProtonBackend {
                 .map_err(map_error)
         })
         .await?;
-        let urls: HashMap<String, (String, String)> = listed
+        let urls: HashMap<String, ThumbnailUrl> = listed
             .blocks
             .into_iter()
-            .map(|block| (block.thumbnail_id, (block.bare_url, block.token)))
+            .map(|block| {
+                let url = ThumbnailUrl {
+                    url: block.bare_url,
+                    token: block.token,
+                };
+                (block.thumbnail_id, url)
+            })
             .collect();
-        let downloads = thumbnails.iter().cloned().map(|thumbnail| {
-            let url = urls.get(&thumbnail.id).cloned();
-            async move {
-                let (url, token) = url.ok_or(BackendError::NotFound)?;
-                download_thumbnail(drive, volume, &thumbnail, &url, &token).await
-            }
+        Ok(thumbnails
+            .iter()
+            .map(|thumbnail| LocatedThumbnail {
+                thumbnail: thumbnail.clone(),
+                url: urls.get(&thumbnail.id).cloned(),
+            })
+            .collect())
+    }
+
+    async fn fetch_thumbnails(
+        &self,
+        volume: &str,
+        thumbnails: &[LocatedThumbnail],
+    ) -> Result<Vec<Result<Bytes>>> {
+        use futures::StreamExt;
+        if thumbnails.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (photos, _) = self.photos_ready().await?;
+        let drive = photos.drive();
+        let downloads = thumbnails.iter().cloned().map(|located| async move {
+            let url = located.url.ok_or(BackendError::NotFound)?;
+            download_thumbnail(drive, volume, &located.thumbnail, &url).await
         });
         Ok(futures::stream::iter(downloads)
             .buffered(THUMBNAIL_DOWNLOADS)
@@ -2373,8 +2414,7 @@ async fn download_thumbnail(
     drive: &ProtonDriveClient,
     volume: &str,
     thumbnail: &ThumbnailRef,
-    url: &str,
-    token: &str,
+    url: &ThumbnailUrl,
 ) -> Result<Bytes> {
     use sha2::Digest;
     let too_large = |size: u64| {
@@ -2389,9 +2429,9 @@ async fn download_thumbnail(
     let mut response = drive
         .api()
         .storage()
-        .get_blob_stream(url, token)
+        .get_blob_stream(&url.url, &url.token)
         .await
-        .map_err(map_error)?;
+        .map_err(map_thumbnail_refusal)?;
     let mut blob = Vec::with_capacity(thumbnail.size as usize);
     while let Some(chunk) = response
         .chunk()
@@ -2423,6 +2463,22 @@ async fn download_thumbnail(
         return Err(too_large(plain.len() as u64));
     }
     Ok(Bytes::from(plain))
+}
+
+/// [`map_error`] for the storage's answer to a thumbnail's URL. A refusal
+/// (404, say) says nothing of the thumbnail: the URL is used after a wait
+/// for a download slot, and its token expires 30 minutes after it was
+/// issued. So it is not permanent, and the photo is tried again with a new
+/// URL (D153). Which status an expired token gets is not known from a run
+/// (docs/sdk-patches.md, P2), so this holds for every one.
+fn map_thumbnail_refusal(error: anyhow::Error) -> BackendError {
+    let status = cause::<HttpTransferError>(&error).map(|refused| refused.status);
+    match (map_error(error), status) {
+        (BackendError::Other(_), Some(status)) => BackendError::Transient(format!(
+            "the storage answered {status} for a thumbnail's URL, which may have expired"
+        )),
+        (error, _) => error,
+    }
 }
 
 #[cfg(test)]

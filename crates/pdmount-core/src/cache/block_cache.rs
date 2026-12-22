@@ -14,7 +14,7 @@ pub(super) const SLOT_WAIT: Duration = Duration::from_secs(5);
 pub(super) const DOWNLOADS: usize = 5;
 
 /// Per priority, within [`DOWNLOADS`]: readahead and prefetch together leave
-/// interactive reads at least two slots.
+/// interactive reads two slots, one while a scan download runs too.
 pub(super) const INTERACTIVE_DOWNLOADS: usize = DOWNLOADS;
 
 pub(super) const READAHEAD_DOWNLOADS: usize = 2;
@@ -56,14 +56,15 @@ impl DownloadSlots {
         }
     }
 
-    /// The permit of `priority`'s class. A scan download waits for its
-    /// class only until `raised` says a read a user waits on joined it; it
-    /// then waits for an interactive permit instead (D120). Answers with
-    /// the priority the download goes at.
+    /// The permit of `priority`'s class. A download with `raised` waits for
+    /// its class only until that holds a class that raises it
+    /// ([`Priority::raised_by`]); it then waits for a permit of that one
+    /// instead, and can be raised again (D120, D153). Answers with the
+    /// priority the download goes at.
     async fn class(
         &self,
         priority: Priority,
-        raised: Option<&tokio::sync::Notify>,
+        raised: Option<watch::Receiver<Priority>>,
     ) -> Result<(OwnedSemaphorePermit, Priority)> {
         let acquire = |priority| async move {
             Arc::clone(self.of(priority))
@@ -72,15 +73,22 @@ impl DownloadSlots {
                 .map(|permit| (permit, priority))
                 .map_err(|_| CoreError::Internal("download permits closed".into()))
         };
-        match raised {
-            Some(raised) if priority == Priority::Scan => {
-                tokio::select! {
-                    biased;
-                    () = raised.notified() => acquire(Priority::Interactive).await,
-                    permit = acquire(Priority::Scan) => permit,
-                }
+        let Some(mut raised) = raised else {
+            return acquire(priority).await;
+        };
+        let mut wanted = priority;
+        loop {
+            // The channel keeps the class, so a raise that came before this
+            // wait, or between two of them, is seen.
+            let raise = async {
+                let to = raised.wait_for(|to| wanted.raised_by(*to)).await;
+                to.map(|to| *to)
+            };
+            tokio::select! {
+                biased;
+                Ok(to) = raise => wanted = to,
+                permit = acquire(wanted) => return permit,
             }
-            _ => acquire(priority).await,
         }
     }
 
@@ -144,10 +152,19 @@ pub struct BlockCache {
     pub(super) block_flights: SingleFlight<BlockKey, Bytes>,
     /// The session's download permits, or the cache's own.
     pub(super) downloads: Arc<DownloadSlots>,
-    /// Scan flights still waiting for their download permit, each with the
-    /// signal that raises it to interactive priority (D120). A leaf lock,
+    /// Scan and prefetch flights still waiting for their class's download
+    /// permit, each with the class it is to wait for, which a read that
+    /// joins raises (D120, D153): both classes have one permit. A leaf lock,
     /// taken in a flight's start under the flights' registry lock.
-    pub(super) raises: parking_lot::Mutex<HashMap<BlockKey, Arc<tokio::sync::Notify>>>,
+    pub(super) raises: parking_lot::Mutex<HashMap<BlockKey, watch::Sender<Priority>>>,
+}
+
+/// Logs a block, or its listing, that failed verification.
+fn log_unverified(key: &BlockKey, error: &pdmount_backend::BackendError) {
+    if matches!(error, pdmount_backend::BackendError::Integrity(_)) {
+        tracing::error!(link = %key.link, rev = %key.rev, index = key.index, %error,
+            "block failed verification; not cached");
+    }
 }
 
 impl BlockCache {
@@ -295,6 +312,34 @@ impl BlockCache {
             .lock()
             .put((link.clone(), rev.clone()), Arc::clone(&layout));
         Ok(layout)
+    }
+
+    /// One step of the metadata requests of a download of `key`, at most
+    /// one block page, made ahead of it in a background turn
+    /// ([`pdmount_backend::Backend::locate_block`], D153, D155).
+    pub async fn locate(&self, key: &BlockKey) -> Result<()> {
+        check_not_hot(&self.metrics, "locate_block");
+        let located = self
+            .backend
+            .locate_block(&key.link, &key.rev, key.index)
+            .await;
+        if let Err(error) = &located {
+            log_unverified(key, error);
+        }
+        Ok(located?)
+    }
+
+    /// Whether a download of `key` would make no metadata request: no
+    /// request, no wait ([`pdmount_backend::Backend::block_located`], D155).
+    pub fn located(&self, key: &BlockKey) -> bool {
+        self.backend.block_located(&key.link, &key.rev, key.index)
+    }
+
+    /// Whether the revision's layout is in RAM: [`BlockCache::layout_local`]
+    /// without its store read, for a check that must stay short (a gate's
+    /// condition, D155). A layout only the store has reads as missing.
+    pub fn layout_in_ram(&self, link: &LinkId, rev: &RevisionId) -> bool {
+        self.layouts.lock().contains(&(link.clone(), rev.clone()))
     }
 
     /// A block from RAM or disk; never touches the network or waits for a
@@ -491,17 +536,16 @@ impl BlockCache {
         let owned = key.clone();
         let flight = self.block_flights.run(key.clone(), move || {
             // Under the flights' lock, so a caller that joins this flight
-            // finds the signal (D120).
-            let raised = (priority == Priority::Scan).then(|| {
-                let raised = Arc::new(tokio::sync::Notify::new());
-                this.raises
-                    .lock()
-                    .insert(owned.clone(), Arc::clone(&raised));
+            // finds the channel (D120).
+            let raises = matches!(priority, Priority::Scan | Priority::Prefetch);
+            let raised = raises.then(|| {
+                let (raise, raised) = watch::channel(priority);
+                this.raises.lock().insert(owned.clone(), raise);
                 raised
             });
             async move {
-                let class = this.downloads.class(priority, raised.as_deref()).await;
-                if raised.is_some() {
+                let class = this.downloads.class(priority, raised).await;
+                if raises {
                     this.raises.lock().remove(&owned);
                 }
                 let (_permit, priority) = class?;
@@ -513,21 +557,30 @@ impl BlockCache {
                 this.download(&owned, expected_len, priority).await
             }
         });
-        // A read a user waits on that joined a scan flight still waiting for
-        // the scan permit: the flight goes at interactive priority instead of
-        // behind the scan queue (D120).
-        if priority == Priority::Interactive
-            && let Some(raised) = self.raises.lock().get(key)
-        {
-            raised.notify_one();
+        // A read that joined a flight still waiting for its class's one
+        // permit does not wait behind that queue (small files of every
+        // opened directory, pins and thumbnails queue for prefetch): a
+        // user's read raises it to interactive priority (D120), a scan read
+        // a prefetch flight to the scan class (D153). A readahead raises
+        // nothing: nobody waits on it, and a user's read that needs its
+        // block joins the flight itself.
+        if let Some(raise) = self.raises.lock().get(key) {
+            raise.send_if_modified(|to| {
+                let raises = to.raised_by(priority);
+                if raises {
+                    *to = priority;
+                }
+                raises
+            });
         }
         flight.await
     }
 
     /// Downloads a block into the cache (its permits held by the caller).
-    /// A block a scan read downloaded counts against the scan share; one
-    /// any other read downloaded is part of the working set, also if a scan
-    /// had brought it in before (D111, D120).
+    /// A block downloaded at scan priority counts against the scan share,
+    /// also one a scan read raised from prefetch; one downloaded at another
+    /// is part of the working set, also if a scan had brought it in before
+    /// (D111, D120, D153).
     async fn download(
         &self,
         key: &BlockKey,
@@ -549,10 +602,7 @@ impl BlockCache {
         {
             Ok(len) => len,
             Err(error) => {
-                if matches!(error, pdmount_backend::BackendError::Integrity(_)) {
-                    tracing::error!(link = %key.link, rev = %key.rev, index = key.index, %error,
-                        "block failed verification; not cached");
-                }
+                log_unverified(key, &error);
                 return Err(error.into());
             }
         };

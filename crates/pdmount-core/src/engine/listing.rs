@@ -286,8 +286,10 @@ impl Engine {
         }
 
         for dir in relist {
+            let counted = CountedListing::start(self);
             let this = Arc::clone(self);
             self.runtime.spawn(async move {
+                let _counted = counted;
                 if let Err(error) = this.list(dir).await {
                     tracing::warn!(dir, %error, "listing a folder that received a moved node failed");
                 }

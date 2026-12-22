@@ -115,6 +115,15 @@ impl Backend for Deferred {
         self.inner()?.blocks(file, revision).await
     }
 
+    async fn locate_block(&self, file: &LinkId, revision: &RevisionId, index: u32) -> Result<()> {
+        self.inner()?.locate_block(file, revision, index).await
+    }
+
+    fn block_located(&self, file: &LinkId, revision: &RevisionId, index: u32) -> bool {
+        self.inner()
+            .is_ok_and(|inner| inner.block_located(file, revision, index))
+    }
+
     async fn fetch_block_into(
         &self,
         file: &LinkId,

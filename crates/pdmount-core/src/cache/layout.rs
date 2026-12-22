@@ -41,6 +41,20 @@ pub enum Priority {
     Scan,
 }
 
+impl Priority {
+    /// Whether a read at `joining` that joins a download waiting for this
+    /// class's permit raises it to its own class: a user's read raises a
+    /// scan or prefetch download (D120), a scan read, which a program waits
+    /// on too, a prefetch download (D153).
+    pub(super) fn raised_by(self, joining: Priority) -> bool {
+        matches!(
+            (self, joining),
+            (Priority::Prefetch, Priority::Scan | Priority::Interactive)
+                | (Priority::Scan, Priority::Interactive)
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockSpan {
     pub index: u32,
