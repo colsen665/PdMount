@@ -122,8 +122,14 @@ pub(crate) fn pass_wait(interval: Duration, fraction: f64) -> Duration {
 
 /// How long to wait after `failures` failed polls in a row (0 = the first).
 pub(crate) fn backoff(interval: Duration, failures: usize, error: &CoreError) -> Duration {
+    backoff_wait(interval, failures, rand::random::<f64>(), error)
+}
+
+/// [`backoff`] for a `fraction` drawn once a pass, so a wait recomputed for
+/// another interval keeps it.
+fn backoff_wait(interval: Duration, failures: usize, fraction: f64, error: &CoreError) -> Duration {
     let step = BACKOFF_STEPS[failures.min(BACKOFF_STEPS.len() - 1)];
-    let delay = interval * step + jitter(interval, rand::random::<f64>());
+    let delay = interval * step + jitter(interval, fraction);
     match error {
         CoreError::Backend(BackendError::RateLimited {
             retry_after: Some(after),
@@ -248,7 +254,9 @@ pub struct Poller {
     own: bool,
     trees: parking_lot::Mutex<Vec<Arc<Engine>>>,
     cadence: Arc<Cadence>,
-    /// A tree was added: poll now, so it catches up.
+    /// A tree was added: poll now, so it catches up. Notified under the
+    /// lock of `trees`, so [`Poller::trees_for_pass`] can tell which trees a
+    /// stored permit is for.
     added: tokio::sync::Notify,
 }
 
@@ -269,7 +277,8 @@ impl Poller {
 
     /// Adds a tree; the next pass starts at once.
     pub fn add(&self, engine: Arc<Engine>) {
-        self.trees.lock().push(engine);
+        let mut trees = self.trees.lock();
+        trees.push(engine);
         self.added.notify_one();
     }
 
@@ -282,6 +291,17 @@ impl Poller {
 
     pub fn trees(&self) -> Vec<Arc<Engine>> {
         self.trees.lock().clone()
+    }
+
+    /// The trees the next pass polls for. Takes the permit their
+    /// [`Poller::add`] left with them: this pass is the one it asked for, and
+    /// left in place it would start a second one right after. A tree added
+    /// from here on leaves a new permit, which ends the wait after the pass.
+    fn trees_for_pass(&self) -> Vec<Arc<Engine>> {
+        let trees = self.trees.lock();
+        let added = std::pin::pin!(self.added.notified());
+        added.enable();
+        trees.clone()
     }
 
     /// The wait between two passes now (D112), from the first tree's
@@ -299,7 +319,7 @@ impl Poller {
         let mut foreground = self.cadence.subscribe();
         let mut failures = 0;
         loop {
-            let trees = self.trees();
+            let trees = self.trees_for_pass();
             let Some(lead) = trees.first().cloned() else {
                 self.added.notified().await;
                 continue;
@@ -307,7 +327,8 @@ impl Poller {
             let poll_interval = lead.config().sync.poll_interval.0;
             // After a lost connection the first poll comes at once.
             lead.health().wait_online().await;
-            let delay = match sync_trees(&self.volume, &trees).await {
+            let fraction = rand::random::<f64>();
+            let failed = match sync_trees(&self.volume, &trees).await {
                 Ok(()) => {
                     failures = 0;
                     None
@@ -317,20 +338,25 @@ impl Poller {
                     continue;
                 }
                 Err(error) => {
-                    let delay = backoff(self.interval(poll_interval), failures, &error);
+                    let step = failures;
                     failures += 1;
+                    let delay = backoff_wait(self.interval(poll_interval), step, fraction, &error);
                     tracing::warn!(volume = self.volume, %error, ?delay, failures, "event sync failed");
-                    Some(delay)
+                    Some((step, error))
                 }
             };
             let started = Instant::now();
-            let fraction = rand::random::<f64>();
             loop {
                 // Recomputed after each change of the volume in use, and when
                 // the wait ends: the volume may have gone quiet meanwhile
-                // (QUIET_PERIOD), and then waits the long interval.
-                let wait =
-                    delay.unwrap_or_else(|| pass_wait(self.interval(poll_interval), fraction));
+                // (QUIET_PERIOD), and then waits the long interval. A wait
+                // after a failure too: a share whose first poll failed must
+                // not stay behind for the long interval once it is used.
+                let interval = self.interval(poll_interval);
+                let wait = match &failed {
+                    None => pass_wait(interval, fraction),
+                    Some((step, error)) => backoff_wait(interval, *step, fraction, error),
+                };
                 let left = (started + wait).saturating_duration_since(Instant::now());
                 if left.is_zero() {
                     break;

@@ -172,6 +172,116 @@ async fn a_running_poller_follows_the_volume_in_use() {
     task.abort();
 }
 
+/// A tree added before the poller runs is polled once at the start, not a
+/// second time right after; one added while the poller waits, or during a
+/// pass that has already taken its trees, still gets a pass at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_added_tree_starts_one_pass() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fake = FakeBackend::new();
+    let laptop = fake.add_root("Laptop", None, None).expect("device");
+    let desktop = fake.add_root("Desktop", None, None).expect("device");
+    // The default interval, 30 s or more: no pass comes from it here.
+    let lead = open(fake.clone(), &dir.path().join("a")).await;
+    let laptop = open(
+        fake.tree(&laptop.volume, laptop.root.clone()),
+        &dir.path().join("b"),
+    )
+    .await;
+    let desktop = open(
+        fake.tree(&desktop.volume, desktop.root.clone()),
+        &dir.path().join("c"),
+    )
+    .await;
+    // No pacing of background turns: a second pass would follow at once.
+    lead.gate.set_interval(Duration::ZERO);
+    let poller = Poller::new("volume", true, Arc::new(Cadence::default()));
+    poller.add(Arc::clone(&lead));
+    let task = tokio::spawn(Arc::clone(&poller).run());
+    wait_for_polls(&lead, 1).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(polls(&lead), 1, "one pass at the start");
+
+    // The first pass and the refresh it starts take the lead's cursor too:
+    // both have ended, so the next holder is the next pass.
+    for _ in 0..500 {
+        if !lead.events_refreshing() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!lead.events_refreshing(), "the first refresh ends");
+    drop(lead.event_cursor.lock().await);
+
+    // Added during the wait: one pass at once.
+    let held = laptop.event_cursor.lock().await;
+    poller.add(Arc::clone(&laptop));
+    // That pass has taken its trees once it holds the lead's cursor, and
+    // stops at the laptop's: a tree added now is not in it.
+    for _ in 0..500 {
+        if lead.event_cursor.try_lock().is_err() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(lead.event_cursor.try_lock().is_err(), "the pass started");
+    poller.add(Arc::clone(&desktop));
+    drop(held);
+    // The held pass, then one for the tree added meanwhile, and no more.
+    wait_for_polls(&lead, 3).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(polls(&lead), 3, "one pass for each tree added");
+    assert!(desktop.event_cursor.lock().await.is_some());
+    task.abort();
+}
+
+/// A volume not in use whose poll failed waits the long interval's back-off;
+/// a touch shortens that wait to the short interval's, but not below a
+/// server's `Retry-After`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_touch_shortens_the_wait_after_a_failed_poll() {
+    for (error, retried) in [
+        (BackendError::Transient("503".into()), true),
+        (
+            BackendError::RateLimited {
+                retry_after: Some(Duration::from_secs(60)),
+            },
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = FakeBackend::new();
+        let share = fake
+            .add_root("Team", Some("owner@example.test"), Some(FakeRole::Editor))
+            .expect("share");
+        let mut config = Config::default();
+        config.sync.poll_interval = HumanDuration(Duration::from_millis(100));
+        let team = open_with(
+            fake.tree(&share.volume, share.root.clone()),
+            dir.path(),
+            config,
+        )
+        .await;
+        team.gate.set_interval(Duration::ZERO);
+        let cadence = Arc::new(Cadence::default());
+        let poller = Poller::new(&share.volume, false, Arc::clone(&cadence));
+        fake.inject_failure(FakeOp::PollEvents, error);
+        poller.add(Arc::clone(&team));
+        let task = tokio::spawn(Arc::clone(&poller).run());
+        let failed = wait_for_polls(&team, 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(polls(&team), failed, "not in use: no retry yet");
+        VolumeUse::new(Arc::clone(&cadence), &share.volume).touch();
+        if retried {
+            wait_for_polls(&team, failed + 1).await;
+        } else {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            assert_eq!(polls(&team), failed, "Retry-After holds");
+        }
+        task.abort();
+    }
+}
+
 /// Waits (at most 5 s, far below the long interval) until `engine` has
 /// polled `count` times; the count then.
 async fn wait_for_polls(engine: &Engine, count: u64) -> u64 {

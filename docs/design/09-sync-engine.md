@@ -32,7 +32,7 @@ mount (a lookup, an open or an opendir in it), which polls at `sync.poll_interva
 (`QUIET_PERIOD`, the official `setBackground`; parity E2) and then goes back to 10 min. When the volume in use changes,
 or is used again after the quiet period, its poller recomputes its wait at once, so it polls at once if its last pass
 is older than `sync.poll_interval`; a poller whose wait ends after its volume went quiet waits on to the 10 min.
-Every poller polls at its start, and at once when a tree is added.
+Every poller polls once at its start, and at once when a tree is added (a tree the pass already has asks for no second one).
 The Rust SDK has the official clients' cadence since 0.5.0 as `EventScheduler` (`sdk/event_scheduler.rs:17-19`: the own
 volume every 30 s, other scopes every 10 min, up to 1 s of jitter, one shared scope in the foreground at a time, the next
 poll after the callback has finished). PdMount keeps its own pollers, whose intervals match it (D107); `docs/sdk-parity.md`
@@ -54,7 +54,9 @@ which only tests set (the configuration's floor is 30 s), it is at most a thirti
 Errors never end the loop. After a failed poll the next one waits `poll_interval` times 1, 1, 2, 3, 5, 8, 13 (then 13 again,
 6.5 min at 30 s), the steps of the official event manager (`cs/client/js/src/internal/events/eventManager.ts:4`), plus the
 same jitter, which the event manager does not add (its "FIXME jitter", `eventManager.ts:131`);
-a 429's `Retry-After` is honoured when longer. A successful poll resets the sequence. Connection failures are counted
+a 429's `Retry-After` is honoured when longer. A successful poll resets the sequence. For another
+user's volume the steps multiply its current interval (10 min, or `poll_interval` while in use): a touch during such a wait
+shortens it, never below a `Retry-After`, and a volume gone quiet by its end waits on for the long interval's step (M7.0.8). Connection failures are counted
 with those of every other caller in the shared health state (§9.6); once it is not `online`, the loop waits for `online`
 instead of backing off and polls at once when it returns.
 

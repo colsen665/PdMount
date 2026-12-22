@@ -1304,9 +1304,7 @@ impl Fleet {
     /// Each device's first pass over the event stream, and the refresh it
     /// starts (a device without a cursor takes a fresh one), so that later
     /// changes on the drive reach it as events. For a fleet without event
-    /// tasks: the replays' own first passes can meet their first steps, and
-    /// a pass that follows at once (the poller's start) can read a change
-    /// before the step that should meet it.
+    /// tasks: the replays' own first passes can meet their first steps.
     fn first_passes(&self) {
         assert!(!self.own_events, "the event tasks would poll too");
         for dev in Dev::ALL {
