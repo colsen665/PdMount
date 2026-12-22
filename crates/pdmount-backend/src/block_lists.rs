@@ -31,7 +31,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// Blocks per page: the official JS SDK's `BLOCKS_PAGE_SIZE`
-/// (`cs/client/js/src/internal/download/apiService.ts:7`); the C# SDK and
+/// (`cs/client/js/src/internal/download/apiService.ts:8`); the C# SDK and
 /// the fork list 10 (`RevisionReader.DefaultBlockPageSize`), D135.
 pub const BLOCK_PAGE_SIZE: u32 = 20;
 

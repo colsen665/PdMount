@@ -1290,7 +1290,7 @@ fn is_refused(error: &anyhow::Error) -> bool {
 
 /// What a rename or move that the server refused with code 2000 ran into,
 /// read from the node's state as C#'s `NodeMoveOperation` reads the node
-/// again (`Nodes/Move/NodeMoveOperation.cs:252-253`, `:313-344`), not from
+/// again (`Nodes/Move/NodeMoveOperation.cs:253-254`, `:328-357`), not from
 /// the English message, which the server may reword (parity N2):
 /// - the node is gone or trashed, or the move's target folder is: `NotFound`
 ///   (the journal tells them apart);

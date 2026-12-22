@@ -31,7 +31,7 @@ A task agent with a brief reads `docs/agent-brief.md`, its task section and the 
 | `docs/design/` | The specification by section; index `DESIGN.md` |
 | `docs/user-guide.md` | The user guide (task-oriented; points to the design) |
 | `docs/sdk-patches.md` | SDK fork patches P1–P28: targets, fixes, upstream tracking |
-| `docs/sdk-parity.md` | Parity with the official SDK (M6.0.2, D099; follow-ups M7.0.1, M7.0.3): findings, patches P20 onward |
+| `docs/sdk-parity.md` | Parity with the official SDK (M6.0.2, D099; follow-ups M7.0.1, M7.0.3, M7.0.9): findings, patches P20 onward |
 | `docs/pdcli-evaluation.md` | Why the project is not a pdcli fork; what is reused from it |
 | `docs/sdk-evaluation-narrrl.md` | The community SDK `narrrl/proton-sdk-rs` against rs2 and the fork (M6.0.5) |
 | `docs/multi-task-runs.md` | A request for several plan tasks, run with agents: waves, briefs, integration, CI, review (D098) |
@@ -72,7 +72,7 @@ Design docs cite `prefix/file:line` against local sources:
 | `sdk/` | `…/proton-drive-sdk-0.5.1/src/` |
 | `rs2/` | `…/proton-sdk-rs2-0.5.1/src/` |
 | `pdcli/` | `…/pdcli-0.4.0/src/` |
-| `cs/` | `<official SDK checkout>/` at tag `cs/v0.34.0` = `f62d6433` (contains `js/v0.25.0`; M7.0.3); upstream rewrote its history twice, old hashes in `docs/sdk-parity.md` |
+| `cs/` | `<official SDK checkout>/` at tag `cs/v0.38.0` = `27a92f8c` (contains `js/v0.25.0`; M7.0.9); upstream rewrote its history twice, old hashes in `docs/sdk-parity.md` |
 
 `sdk/` and `rs2/` cite upstream's published crates, not the fork; patched behaviour is cited as its patch (Pn). Dated
 records (`docs/security/*-review/`, `docs/plans/m3.md`, `docs/plans/m4.md`, `docs/pdcli-evaluation.md`,
@@ -81,7 +81,7 @@ records (`docs/security/*-review/`, `docs/plans/m3.md`, `docs/plans/m4.md`, `doc
 
 Also used: `proton-crypto` 0.12.1. A cargo registry cleanup deletes these sources: restore them with a scratch crate under the
 scratchpad directory that depends on the exact versions and `cargo fetch`. `cs/`: `git clone
-https://github.com/ProtonDriveApps/sdk <dir> && git -C <dir> checkout cs/v0.34.0`.
+https://github.com/ProtonDriveApps/sdk <dir> && git -C <dir> checkout cs/v0.38.0`.
 
 ## Git
 

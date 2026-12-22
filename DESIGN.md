@@ -16,7 +16,7 @@ Source citations use these prefixes:
 | `sdk/` | `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/proton-drive-sdk-0.5.1/src/` (upstream's crate, not the fork) |
 | `rs2/` | `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/proton-sdk-rs2-0.5.1/src/` (upstream's crate, not the fork) |
 | `pdcli/` | `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/pdcli-0.4.0/src/` |
-| `cs/` | `<official SDK checkout>/` (official Proton Drive SDK, C# and JS, used as the behaviour reference; clone of `https://github.com/ProtonDriveApps/sdk` at tag `cs/v0.34.0` = `f62d6433`, which contains `js/v0.25.0`; M7.0.3. Hashes before upstream's history rewrites of November and December 2026: `docs/sdk-parity.md`, "Follow-up to `js/v0.24.0`" and "Follow-up to `cs/v0.34.0`") |
+| `cs/` | `<official SDK checkout>/` (official Proton Drive SDK, C# and JS, used as the behaviour reference; clone of `https://github.com/ProtonDriveApps/sdk` at tag `cs/v0.38.0` = `27a92f8c`, which contains `js/v0.25.0`; M7.0.9. Hashes before upstream's history rewrites of November and December 2026: `docs/sdk-parity.md`, "Follow-up to `js/v0.24.0`" and "Follow-up to `cs/v0.34.0`") |
 
 
 The specification is one file per section under [docs/design/](docs/design/); headings keep their section numbers

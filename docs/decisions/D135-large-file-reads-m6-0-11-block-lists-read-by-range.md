@@ -54,7 +54,7 @@
 - **Refs:** docs/design/05-low-latency.md §5.3, docs/design/06-read-path.md §6.1, docs/design/14-cli-socket-operations.md §14.5, docs/design/15-testing-strategy.md §15.1; docs/sdk-patches.md P30 (`get_block_page`, `check_block_page`,
   `verify_block_hashes`, `verify_listed_block_hashes`, `listed_block_sizes`; branch `0.5/feat/block-list-range`); D115;
   S-4 (P17); `crates/pdmount-backend/src/block_lists.rs`, `crates/pdmount-core/src/readahead.rs`;
-  `cs/client/js/src/internal/download/apiService.ts:7`, `fileDownloader.ts` (`getSeekableStream`), `blockIndex.ts`,
+  `cs/client/js/src/internal/download/apiService.ts:8`, `fileDownloader.ts` (`getSeekableStream`), `blockIndex.ts`,
   `thumbnailDownloader.ts`.
 - **Specified in:** docs/design/06-read-path.md §6.1 ("Block lists by range", "The manifest still comes first"), docs/design/05-low-latency.md §5.3 (sequential
   readahead), §14.5.5 (Photos reads), §14.5.6 (verification of thumbnails), §15.1.1 (the fake's round trips).

@@ -20,7 +20,7 @@
   fake). The layout comes from the node's claimed block sizes when the revision read is the node's active one and has
   them (the SDK's node cache, no listing); otherwise from the whole listing, verified, with the sizes of the listed
   revision (P30 `listed_block_sizes`). A block read lists only its page: 20 blocks from the page's first index (the JS
-  SDK's `BLOCKS_PAGE_SIZE`, `cs/client/js/src/internal/download/apiService.ts:7`; C# and the fork use 10), each listed
+  SDK's `BLOCKS_PAGE_SIZE`, `cs/client/js/src/internal/download/apiService.ts:8`; C# and the fork use 10), each listed
   block with its storage target, its hash and the content key. A target is used for 10 min after its listing (the
   storage token lives 30 min, P2); an expired one is listed again with its page alone, under that page's lock, so the
   file's other downloads go on. Background work lists a block ahead of its download, in its turns
